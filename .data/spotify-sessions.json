@@ -1,0 +1,32 @@
+{
+  "lastActiveSessionId": "46339bd9-39b8-4d4e-a9ad-fe162e49efbd",
+  "sessions": {
+    "daec77e5-e40a-4e04-91cf-a3eb25c1d7be": {
+      "accessToken": "BQBstOWZVwajQtAU4tmpiuGWO5KcyVDRXtssRpfoLmuafl0HsxYoEjUex5VHqV_gakp-lyRXUOLd80JBPlSBIG9CEobYhrrSPrT5AqzHSsFbQhx2W0gD65p0dPlao3bvHElNynxnVVgsn9pgpA6W2bkQAuehPAXuRMRfCukSj8AtyyNrJmB43igJqtLQy36fPtlMMdBtNYRz8wNDRkB49F-CkEAJVFD3MPcB04lXpsvw8eA69wtPbfub-bCLlGZM0yDb-8-cDcE_0LOJuZRE4F5M33k",
+      "refreshToken": "AQB4zaEXkKq4jWuI4l4tA3DHLAy-eugiuqRWDB9Us_5Nwgwq0Ye3D1X0oGrXyC_U5UbfQ1mdfXNd9kAtRg0Dn464fS6Js8eZh5Z5jYE9z8E9h-ZkZ8kVjZucjAn5afWSOmI",
+      "expiresAt": 1795790063603,
+      "profile": {
+        "id": "3146lypekcuimmqzm7ezu6j3vpky",
+        "displayName": "nots_aran",
+        "product": "premium",
+        "email": "sarankornpersonal@gmail.com",
+        "avatarUrl": "https://i.scdn.co/image/ab6775700000ee854114b2d9224484f985c4191f"
+      }
+    },
+    "46339bd9-39b8-4d4e-a9ad-fe162e49efbd": {
+      "accessToken": "BQAnLYmovSZ3g_G0Pw51zNiAzEuSBJcFn__4Jzc2hYgc9gOfYuu00WW5SG2tbXSXC6P7hWjAOWwoELvmM-uvpFv15r43xudtU9XKfxVHQmcPxY83YgmD8GPxtPj6uNtCW4attSi639pm1I_aoE5k6AaAkxqMWMedxtFxBDBCtTagE2wLiVHyAs9_yx6ZDuuETh9B4aQzSZZVc_U42AMVG0dHLZqqr1H8Wgd9YcvujFA40LrFCa0kGEToDPXH04UeW_i9YXjqxedyGy6wRbG9ga_Y8uo",
+      "refreshToken": "AQAatRZVMTWAmWzUFXdce1OMTzGv71UIkTGPDzpg15Le_1oHYovnrinE9XV0E8S7SmaC4Vt5GITdlPNgtkHte45JrPy8BXRjncVlTko544-A8bhH9MIi0mP-zkgOIKbketw",
+      "expiresAt": 1795878006163,
+      "profile": {
+        "id": "3146lypekcuimmqzm7ezu6j3vpky",
+        "displayName": "nots_aran",
+        "product": "premium",
+        "email": "sarankornpersonal@gmail.com",
+        "avatarUrl": "https://i.scdn.co/image/ab6775700000ee854114b2d9224484f985c4191f"
+      },
+      "deviceId": "4f2f41d6683e921d22c4935e0980be23c007da10",
+      "desiredShuffleState": true
+    }
+  },
+  "savedAt": "2026-11-28T14:01:06.163Z"
+}
