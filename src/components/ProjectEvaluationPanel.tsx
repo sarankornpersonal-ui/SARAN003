@@ -1,6 +1,13 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
+  ComposedChart,
+  Legend,
   Line,
   LineChart,
   ReferenceLine,
@@ -9,13 +16,84 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Check, Download, Play, Trash2, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  MessageSquareText,
+  Play,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
   CareVaultSnapshot,
   ComplianceTrialCategory,
   PreferredActivityFormat,
   SpokenLanguage,
+  StatisticalSummary,
 } from "../types/assistant";
+
+function computeClientStats(
+  rawValues: number[],
+  decimals = 2,
+  modeBucketStep = 1
+): StatisticalSummary {
+  const values = rawValues.filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (values.length === 0) {
+    return {
+      count: 0,
+      mean: null,
+      median: null,
+      mode: null,
+      modeFrequency: 0,
+      min: null,
+      max: null,
+      stdDev: null,
+    };
+  }
+  const factor = Math.pow(10, decimals);
+  const roundVal = (n: number) => Math.round(n * factor) / factor;
+  const sorted = [...values].sort((a, b) => a - b);
+  const count = sorted.length;
+  const mean = sorted.reduce((s, v) => s + v, 0) / count;
+  const mid = Math.floor(count / 2);
+  const median = count % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+  const variance = sorted.reduce((s, v) => s + Math.pow(v - mean, 2), 0) / count;
+  const stdDev = Math.sqrt(variance);
+
+  const buckets = new Map<number, { count: number; sum: number }>();
+  for (const v of sorted) {
+    const bucket = Math.round(v / modeBucketStep) * modeBucketStep;
+    const prev = buckets.get(bucket) || { count: 0, sum: 0 };
+    buckets.set(bucket, { count: prev.count + 1, sum: prev.sum + v });
+  }
+  let bestBucket = sorted[0];
+  let bestFreq = 0;
+  let bestAvg = sorted[0];
+  for (const [bucket, info] of buckets.entries()) {
+    if (
+      info.count > bestFreq ||
+      (info.count === bestFreq && Math.abs(bucket - median) < Math.abs(bestBucket - median))
+    ) {
+      bestBucket = bucket;
+      bestFreq = info.count;
+      bestAvg = info.sum / info.count;
+    }
+  }
+
+  return {
+    count,
+    mean: roundVal(mean),
+    median: roundVal(median),
+    mode: roundVal(bestFreq > 1 ? bestBucket : bestAvg),
+    modeFrequency: bestFreq,
+    min: roundVal(sorted[0]),
+    max: roundVal(sorted[count - 1]),
+    stdDev: roundVal(stdDev),
+  };
+}
 
 interface ProjectEvaluationPanelProps {
   vault: CareVaultSnapshot;
@@ -49,6 +127,21 @@ export function ProjectEvaluationPanel({
   const [trialFilter, setTrialFilter] = useState<"all" | ComplianceTrialCategory>("all");
   const [exportingCsv, setExportingCsv] = useState<string | null>(null);
 
+  // Section 3.5 Quantitative Evaluation Protocol (N = 30 Trials) State
+  const [runningProtocol35, setRunningProtocol35] = useState(false);
+  const [protocol35Error, setProtocol35Error] = useState<string | null>(null);
+  const [showProtocol35Trials, setShowProtocol35Trials] = useState(false);
+  const [lapelRefPhrase, setLapelRefPhrase] = useState(
+    language === "en"
+      ? "Good morning Nolan, what medicine should I take after breakfast today?"
+      : "สวัสดีน้องอุ่นใจ เช้านี้หลังอาหารต้องทานยาเม็ดสีอะไรนะ"
+  );
+  const [lapelRecognized, setLapelRecognized] = useState("");
+  const [lapelSource, setLapelSource] = useState<"inmp441_esp32" | "web_mic">("inmp441_esp32");
+  const [lapelDistanceCm, setLapelDistanceCm] = useState("15");
+  const [savingLapel, setSavingLapel] = useState(false);
+  const [lapelError, setLapelError] = useState<string | null>(null);
+
   // Field Survey Form State (Phase 5)
   const existingSurveys = vault.fieldSurveys || [];
   const [participantCode, setParticipantCode] = useState(
@@ -72,9 +165,20 @@ export function ProjectEvaluationPanel({
   const [savingSurvey, setSavingSurvey] = useState(false);
   const [surveyError, setSurveyError] = useState<string | null>(null);
 
+  // Real Conversation Audit State
+  const [auditingReal, setAuditingReal] = useState(false);
+  const [auditStatusMessage, setAuditStatusMessage] = useState<string | null>(null);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+
   const turnMetrics = vault.turnMetrics || [];
   const complianceSuites = vault.complianceSuites || [];
   const latestSuite = complianceSuites[0] || null;
+  const protocol35Runs = vault.quantitativeProtocolRuns || [];
+  const latestProtocol35 = protocol35Runs[0] || null;
+  const lapelTrials = vault.lapelAsrTrials || [];
+  const liveTelemetry = vault.liveProtocol35Telemetry;
+  const realSessionAudits = vault.realSessionAudits || [];
 
   // Quantitative Interaction & Latency Calculations (Real data only)
   const evalStats = useMemo(() => {
@@ -176,12 +280,15 @@ export function ProjectEvaluationPanel({
   const latencyChartData = useMemo(() => {
     return turnMetrics
       .filter((t) => typeof t.turnaroundLatencyMs === "number")
-      .slice(0, 30)
+      .slice(0, 40)
       .reverse()
       .map((t, index) => ({
         turn: `#${index + 1}`,
-        latencyMs: t.turnaroundLatencyMs,
+        latencyMs: t.turnaroundLatencyMs as number,
         source: t.source.toUpperCase(),
+        inputMode: t.inputMode,
+        socratic: t.socraticPromptPresent,
+        guardrailOk: t.guardrailCompliant,
         timeLabel: new Date(t.timestamp).toLocaleTimeString(isEn ? "en-US" : "th-TH", {
           hour: "2-digit",
           minute: "2-digit",
@@ -189,6 +296,102 @@ export function ProjectEvaluationPanel({
         }),
       }));
   }, [turnMetrics, isEn]);
+
+  const realLatencyStats = useMemo(() => {
+    const vals = turnMetrics
+      .filter((t) => typeof t.turnaroundLatencyMs === "number")
+      .map((t) => t.turnaroundLatencyMs as number);
+    return computeClientStats(vals, 1, 50);
+  }, [turnMetrics]);
+
+  const realUserLengthStats = useMemo(() => {
+    const vals = turnMetrics
+      .filter((t) => t.userUtteranceChars > 0)
+      .map((t) => t.userUtteranceChars);
+    return computeClientStats(vals, 1, 5);
+  }, [turnMetrics]);
+
+  const realEngagementChartData = useMemo(() => {
+    return [...turnMetrics]
+      .slice(0, 40)
+      .reverse()
+      .map((t, idx) => ({
+        turn: `#${idx + 1}`,
+        source: t.source.toUpperCase(),
+        userChars: t.userUtteranceChars,
+        assistantChars: t.assistantUtteranceChars,
+        speechSec:
+          typeof t.userSpeechDurationMs === "number" && t.userSpeechDurationMs > 0
+            ? Number((t.userSpeechDurationMs / 1000).toFixed(2))
+            : null,
+        socratic: t.socraticPromptPresent,
+        guardrailOk: t.guardrailCompliant,
+        timeLabel: new Date(t.timestamp).toLocaleTimeString(isEn ? "en-US" : "th-TH", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      }));
+  }, [turnMetrics, isEn]);
+
+  const realSessionQualityChartData = useMemo(() => {
+    return [...realSessionAudits]
+      .slice(0, 16)
+      .reverse()
+      .map((s, idx) => ({
+        label: `S${idx + 1} (${s.source === "esp32" ? "ESP" : "WEB"})`,
+        sessionId: s.sessionId,
+        date: s.date,
+        source: s.source.toUpperCase(),
+        socraticPct: s.socraticRatePct,
+        routinePct: s.routineReferenceRatePct,
+        gamePct: s.guidedGameRatePct,
+        guardrailPct: s.guardrailCompliancePct,
+        turns: s.assistantTurns,
+      }));
+  }, [realSessionAudits]);
+
+  const liveAesChartData = useMemo(() => {
+    const arr = liveTelemetry?.recentAesGcmWriteLatenciesMs || [];
+    return arr.map((ms, idx) => ({
+      op: `#${idx + 1}`,
+      aesGcmMs: ms,
+    }));
+  }, [liveTelemetry]);
+
+  const liveAesStats = useMemo(() => {
+    return computeClientStats(liveTelemetry?.recentAesGcmWriteLatenciesMs || [], 2, 0.2);
+  }, [liveTelemetry]);
+
+  const dailyWellbeingChartData = useMemo(() => {
+    return [...(vault.dailySummaries || [])]
+      .slice(0, 14)
+      .reverse()
+      .map((d) => ({
+        date: d.date.slice(5),
+        fullDate: d.date,
+        moodScore: d.moodScore,
+        messageCount: d.messageCount,
+      }));
+  }, [vault.dailySummaries]);
+
+  const protocol35ChartData = useMemo(() => {
+    if (!latestProtocol35) return [];
+    return latestProtocol35.trials.map((tr) => ({
+      trial: `#${String(tr.trialIndex).padStart(2, "0")}`,
+      trialIndex: tr.trialIndex,
+      phrasePrompt: tr.phrasePrompt,
+      recognizedTranscript: tr.recognizedTranscript,
+      voiceTurnaroundMs: tr.voiceTurnaroundMs,
+      voiceTurnaroundSource: tr.voiceTurnaroundSource,
+      speechAccuracyPct: tr.speechAccuracyPct,
+      speechAccuracySource: tr.speechAccuracySource,
+      echoSelfTriggerCount: tr.echoSelfTriggerCount,
+      echoGateSuppressedFrames: tr.echoGateSuppressedFrames,
+      sosDispatchMs: tr.sosDispatchMs,
+      aesGcmWriteMs: tr.aesGcmWriteMs,
+      notes: tr.notes || "",
+    }));
+  }, [latestProtocol35]);
 
   const filteredTrials = useMemo(() => {
     if (!latestSuite) return [];
@@ -279,7 +482,136 @@ export function ProjectEvaluationPanel({
     await onRefreshVault();
   };
 
-  const handleDownloadCsv = async (dataset: "turns" | "trials" | "surveys") => {
+  const handleRunProtocol35 = async () => {
+    setRunningProtocol35(true);
+    setProtocol35Error(null);
+    try {
+      const res = await onAuthFetch("/api/care/evaluation/run-protocol-35", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          language,
+          ambientNoiseDbRange: "40–45 dB SPL",
+          lapelDistanceCm: 15,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setProtocol35Error(
+          data.error ||
+            (isEn
+              ? "Failed to run Section 3.5 protocol (N = 30)."
+              : "ไม่สามารถรันชุดประเมินผล 3.5 (N = 30) ได้")
+        );
+        return;
+      }
+      await onRefreshVault();
+    } catch {
+      setProtocol35Error(
+        isEn
+          ? "Network error while executing N = 30 protocol."
+          : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์เพื่อประเมินผล N = 30 ได้"
+      );
+    } finally {
+      setRunningProtocol35(false);
+    }
+  };
+
+  const handleDeleteProtocol35 = async (id: string) => {
+    await onAuthFetch(`/api/care/evaluation/protocol-35/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    await onRefreshVault();
+  };
+
+  const handleSaveLapelTrial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lapelRefPhrase.trim() || !lapelRecognized.trim()) {
+      setLapelError(
+        isEn
+          ? "Enter both the reference phrase and the recognized transcript."
+          : "กรุณากรอกทั้งประโยคต้นฉบับและข้อความที่ระบบถอดเสียงได้"
+      );
+      return;
+    }
+    setSavingLapel(true);
+    setLapelError(null);
+    try {
+      const res = await onAuthFetch("/api/care/evaluation/lapel-trials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          distanceCm: Number(lapelDistanceCm) || 15,
+          ambientNoiseDbRange: "40–45 dB SPL",
+          source: lapelSource,
+          referencePhrase: lapelRefPhrase.trim(),
+          recognizedTranscript: lapelRecognized.trim(),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setLapelError(data.error || "Failed to log 15 cm lapel trial.");
+        return;
+      }
+      setLapelRecognized("");
+      await onRefreshVault();
+    } catch {
+      setLapelError(isEn ? "Connection error." : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
+    } finally {
+      setSavingLapel(false);
+    }
+  };
+
+  const handleDeleteLapelTrial = async (id: string) => {
+    await onAuthFetch(`/api/care/evaluation/lapel-trials/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    await onRefreshVault();
+  };
+
+  const handleAuditRealConversations = async () => {
+    setAuditingReal(true);
+    setAuditError(null);
+    setAuditStatusMessage(null);
+    try {
+      const res = await onAuthFetch("/api/care/evaluation/audit-real-conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        backfilledCount?: number;
+        audits?: Array<{ assistantTurns: number }>;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setAuditError(
+          data.error ||
+            (isEn
+              ? "Failed to audit real conversation sessions."
+              : "ไม่สามารถตรวจสอบข้อมูลจากบทสนทนาจริงได้")
+        );
+        return;
+      }
+      const totalSessions = data.audits?.length ?? 0;
+      const totalTurns = (data.audits || []).reduce((acc, a) => acc + a.assistantTurns, 0);
+      const backfilled = data.backfilledCount ?? 0;
+      setAuditStatusMessage(
+        isEn
+          ? `Audited ${totalSessions} real conversation sessions (${totalTurns} turns); indexed ${backfilled} previously unlogged turns.`
+          : `ตรวจสอบจากการคุยจริงแล้ว ${totalSessions} เซสชัน (${totalTurns} เทิร์นตอบกลับ) · วิเคราะห์เทิร์นเพิ่มเติม ${backfilled} รายการ`
+      );
+      await onRefreshVault();
+    } catch {
+      setAuditError(isEn ? "Network error while auditing sessions." : "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
+    } finally {
+      setAuditingReal(false);
+    }
+  };
+
+  const handleDownloadCsv = async (
+    dataset: "turns" | "trials" | "surveys" | "protocol35"
+  ) => {
     setExportingCsv(dataset);
     try {
       const res = await onAuthFetch(
@@ -300,6 +632,84 @@ export function ProjectEvaluationPanel({
     }
   };
 
+  const formatStat = (val: number | null, unit: string, decimals = 2) => {
+    if (val === null || !Number.isFinite(val)) return "-";
+    const formatted = Number.isInteger(val) && decimals === 0 ? String(val) : val.toFixed(decimals);
+    return unit ? `${formatted} ${unit}` : formatted;
+  };
+
+  const protocolRows: Array<{
+    key: string;
+    label: string;
+    methodology: string;
+    unit: string;
+    decimals: number;
+    stat: StatisticalSummary | null;
+  }> = latestProtocol35
+    ? [
+        {
+          key: "voice",
+          label: isEn
+            ? "End-to-End Voice Turnaround Latency"
+            : "ความหน่วงตอบสนองเสียงครบวงจร (Turnaround)",
+          methodology: isEn
+            ? "INMP441 speech end -> first PCM byte at MAX98357A buffer"
+            : "จุดสิ้นสุดเสียงไมค์ INMP441 -> ไบต์เสียง PCM แรกที่บัฟเฟอร์ MAX98357A",
+          unit: "ms",
+          decimals: 2,
+          stat: latestProtocol35.summaryStats.voiceTurnaroundMs,
+        },
+        {
+          key: "asr",
+          label: isEn
+            ? "Speech Recognition Accuracy at Lapel Distance"
+            : "ความแม่นยำถอดเสียงพูดระยะปกเสื้อ (15 cm WRR)",
+          methodology: isEn
+            ? "15 cm shirt lapel, phonetically balanced geriatric phrases"
+            : "ระยะไมค์ปกเสื้อ 15 ซม. ด้วยชุดประโยคผู้สูงอายุภายใต้เสียงรบกวน 40–45 dB SPL",
+          unit: "%",
+          decimals: 2,
+          stat: latestProtocol35.summaryStats.speechRecognitionAccuracyPct,
+        },
+        {
+          key: "echo",
+          label: isEn
+            ? "Acoustic Echo Self-Trigger Count"
+            : "จำนวนครั้งที่เสียงลำโพงย้อนกระตุ้นไมค์ (Echo Self-Trigger)",
+          methodology: isEn
+            ? "MAX98357A output leaking into INMP441 during active AI speech"
+            : "เสียงลำโพง MAX98357A ที่รั่วเข้าไมค์ INMP441 จนระบบนึกว่าผู้ใช้พูดแทรก",
+          unit: "count",
+          decimals: 2,
+          stat: latestProtocol35.summaryStats.echoSelfTriggerCount,
+        },
+        {
+          key: "sos",
+          label: isEn
+            ? "SOS Alert End-to-End Dispatch Latency"
+            : "ความหน่วงส่งแจ้งเตือน SOS ครบวงจร",
+          methodology: isEn
+            ? "3.0s tactile hold completion -> WebSocket dispatch & dashboard render"
+            : "ครบกำหนดกดปุ่มฉุกเฉิน 3.0 วินาที -> ส่งผ่าน WebSocket และแสดงผลหน้าผู้ดูแล",
+          unit: "ms",
+          decimals: 2,
+          stat: latestProtocol35.summaryStats.sosDispatchLatencyMs,
+        },
+        {
+          key: "aes",
+          label: isEn
+            ? "AES-256-GCM Vault Write + AuthTag Latency"
+            : "เวลาเข้ารหัส AES-256-GCM พร้อม AuthTag ลงคลังข้อมูล",
+          methodology: isEn
+            ? "12-byte random IV + 128-bit GCM AuthTag + JSON persistence in careVaultService"
+            : "สุ่ม IV 12 ไบต์ + คำนวณ AuthTag 128 บิต + บันทึก JSON แบบ Atomic",
+          unit: "ms",
+          decimals: 2,
+          stat: latestProtocol35.summaryStats.aesGcmWriteLatencyMs,
+        },
+      ]
+    : [];
+
   return (
     <div className="space-y-6">
       {/* Header & Research Export Bar */}
@@ -313,11 +723,20 @@ export function ProjectEvaluationPanel({
             </h1>
             <p className="text-xs text-slate-600 leading-relaxed">
               {isEn
-                ? "Real-Time Conversational AI Necklace evaluation: turnaround latency (<2.0s), Socratic prompting rate, 30-trial guardrail compliance, and Phase 5 elderly usability surveys."
-                : "บันทึกข้อมูลจริงสำหรับรายงานโครงงานสร้อยคอ AI: วัดความหน่วงตอบกลับ (เป้าหมาย < 2.0 วินาที), อัตราการถามปลายเปิดแบบ Socratic, ทดสอบ 30 กรณีจำลอง และแบบสอบถามกลุ่มตัวอย่าง 60+ ปี"}
+                ? "Real-Time Conversational AI MindClip evaluation: turnaround latency (<2.0s), Socratic prompting rate, 30-trial guardrail compliance, and Phase 5 elderly usability surveys."
+                : "บันทึกข้อมูลจริงสำหรับรายงานโครงงานคลิปหนีบ MindClip AI: วัดความหน่วงตอบกลับ (เป้าหมาย < 2.0 วินาที), อัตราการถามปลายเปิดแบบ Socratic, ทดสอบ 30 กรณีจำลอง และแบบสอบถามกลุ่มตัวอย่าง 65+ ปี"}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={exportingCsv !== null || !latestProtocol35}
+              onClick={() => void handleDownloadCsv("protocol35")}
+              className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exportingCsv === "protocol35" ? "..." : "Protocol 3.5 CSV"}</span>
+            </button>
             <button
               type="button"
               disabled={exportingCsv !== null}
@@ -417,77 +836,1343 @@ export function ProjectEvaluationPanel({
             <p className="text-[11px] text-slate-500 mt-0.5">
               {evalStats.avgEngagement
                 ? `กระตุ้นคิด ${evalStats.avgEngagement}/5 · เสียงชัด ${evalStats.avgClarity}/5`
-                : "บันทึกแบบสอบถามหลังทดลองใช้สร้อยคอ AI"}
+                : "บันทึกแบบสอบถามหลังทดลองใช้คลิปหนีบ MindClip AI"}
             </p>
           </div>
         </div>
       </section>
 
-      {/* Phase 4A: Real Turnaround Latency Chart & Quantitative Interaction Logs */}
+      {/* Section 3.5 Quantitative Evaluation Protocol (N = 30 Consecutive Trials) */}
       <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-slate-900">
+              {isEn
+                ? "3.5 Quantitative Evaluation Protocol (N = 30 Trials)"
+                : "3.5 โปรโตคอลประเมินผลเชิงปริมาณ (N = 30 การทดลองต่อเนื่อง)"}
+            </h2>
+            <p className="text-xs text-slate-500 font-mono tabular-nums">
+              40–45 dB SPL Ambient · 15 cm Lapel Distance · 3.0s SOS Hold · AES-256-GCM 12B IV + 128-bit Tag
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={runningProtocol35}
+              onClick={() => void handleRunProtocol35()}
+              className="h-9 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {runningProtocol35
+                  ? isEn
+                    ? "Running N = 30 Protocol..."
+                    : "กำลังประเมินผล 30 รอบจริง..."
+                  : isEn
+                    ? "Run N = 30 Protocol"
+                    : "รันโปรโตคอล 3.5 (N = 30)"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={exportingCsv !== null || !latestProtocol35}
+              onClick={() => void handleDownloadCsv("protocol35")}
+              className="h-9 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{exportingCsv === "protocol35" ? "..." : "CSV (Mean/Median/Mode)"}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Live Passive Telemetry Strip */}
+        <div className="px-6 py-3 bg-slate-50/70 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+          <div>
+            <span className="text-slate-500 font-sans block text-[11px]">
+              {isEn ? "Vault AES-256-GCM Writes" : "การเขียน Vault (AES-256-GCM)"}
+            </span>
+            <span className="text-slate-900 font-semibold">
+              {liveTelemetry?.vaultWriteCount ?? 0} ops
+            </span>
+            {liveTelemetry && liveTelemetry.recentAesGcmWriteLatenciesMs.length > 0 && (
+              <span className="text-slate-500 ml-1.5">
+                ({liveTelemetry.recentAesGcmWriteLatenciesMs.slice(-1)[0]} ms)
+              </span>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-500 font-sans block text-[11px]">
+              {isEn ? "SOS WS Dispatches" : "การส่ง SOS ผ่าน WebSocket"}
+            </span>
+            <span className="text-slate-900 font-semibold">
+              {liveTelemetry?.sosDispatchCount ?? 0} dispatches
+            </span>
+            {liveTelemetry && liveTelemetry.recentSosDispatchLatenciesMs.length > 0 && (
+              <span className="text-slate-500 ml-1.5">
+                ({liveTelemetry.recentSosDispatchLatenciesMs.slice(-1)[0]} ms)
+              </span>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-500 font-sans block text-[11px]">
+              {isEn ? "Echo-Safe Suppressed Frames" : "เฟรมไมค์ที่กันเสียงย้อน (Echo Gate)"}
+            </span>
+            <span className="text-slate-900 font-semibold">
+              {liveTelemetry?.echoGateSuppressionCount ?? 0} frames
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 font-sans block text-[11px]">
+              {isEn ? "15 cm Lapel ASR Logs" : "บันทึก ASR ระยะปกเสื้อ 15 ซม."}
+            </span>
+            <span className="text-slate-900 font-semibold">{lapelTrials.length} trials</span>
+          </div>
+        </div>
+
+        {protocol35Error && (
+          <div role="alert" className="px-6 py-3 bg-red-50 border-b border-red-200 text-xs text-red-800">
+            {protocol35Error}
+          </div>
+        )}
+
+        {!latestProtocol35 ? (
+          <div className="p-8 text-center text-xs text-slate-500 space-y-1">
+            <p>
+              {isEn
+                ? "Click 'Run N = 30 Protocol' above to execute 30 consecutive empirical measurements across Voice Turnaround, 15 cm Lapel Recognition, Echo Self-Trigger, WebSocket SOS Dispatch, and AES-256-GCM AuthTag Writes."
+                : "กดปุ่ม “รันโปรโตคอล 3.5 (N = 30)” ด้านบน เพื่อวัดค่าจริง 30 รอบต่อเนื่องและคำนวณ Mean, Median, Mode ของทั้ง 5 ตัวชี้วัดสำคัญ"}
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-200">
+            {/* Statistical Distribution Summary Table (Mean, Median, Mode, Min-Max, StdDev) */}
+            <div className="px-6 py-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                <span className="font-mono tabular-nums">
+                  Run ID: {latestProtocol35.id} · N = {latestProtocol35.totalTrials} ·{" "}
+                  {new Date(latestProtocol35.runAt).toLocaleString(isEn ? "en-US" : "th-TH", {
+                    dateStyle: "short",
+                    timeStyle: "medium",
+                  })}
+                </span>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowProtocol35Trials((v) => !v)}
+                    className="text-xs font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    {showProtocol35Trials
+                      ? isEn
+                        ? "Hide 30 Trial Rows"
+                        : "ซ่อนตาราง 30 รอบ"
+                      : isEn
+                        ? "Inspect All 30 Trials"
+                        : "ดูตารางทั้ง 30 รอบ"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteProtocol35(latestProtocol35.id)}
+                    aria-label="Delete Protocol 3.5 Run"
+                    className="p-1.5 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead>
+                    <tr className="text-slate-500 border-b border-slate-200">
+                      <th className="py-2 pr-4 font-medium">
+                        {isEn ? "Performance Metric" : "ตัวชี้วัด (Section 3.5)"}
+                      </th>
+                      <th className="py-2 pr-3 font-medium text-right">n</th>
+                      <th className="py-2 pr-3 font-medium text-right">Mean</th>
+                      <th className="py-2 pr-3 font-medium text-right">Median</th>
+                      <th className="py-2 pr-3 font-medium text-right">Mode</th>
+                      <th className="py-2 pr-3 font-medium text-right">Min – Max</th>
+                      <th className="py-2 font-medium text-right">StdDev</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {protocolRows.map((row) => (
+                      <tr key={row.key} className="text-slate-800">
+                        <td className="py-2.5 pr-4">
+                          <div className="font-medium text-slate-900">{row.label}</div>
+                          <div className="text-[11px] text-slate-500">{row.methodology}</div>
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-600">
+                          {row.stat?.count ?? 0}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono font-semibold text-slate-900">
+                          {formatStat(row.stat?.mean ?? null, row.unit, row.decimals)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-800">
+                          {formatStat(row.stat?.median ?? null, row.unit, row.decimals)}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-800">
+                          {row.stat && row.stat.mode !== null
+                            ? `${formatStat(row.stat.mode, row.unit, row.decimals)} (${row.stat.modeFrequency}x)`
+                            : "-"}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-600 whitespace-nowrap">
+                          {row.stat && row.stat.min !== null && row.stat.max !== null
+                            ? `${row.stat.min.toFixed(row.decimals)} – ${row.stat.max.toFixed(row.decimals)}`
+                            : "-"}
+                        </td>
+                        <td className="py-2.5 text-right font-mono text-slate-600">
+                          {row.stat?.stdDev !== null && row.stat?.stdDev !== undefined
+                            ? row.stat.stdDev.toFixed(row.decimals)
+                            : "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Detailed Individual Graphs for All 5 Section 3.5 Metrics */}
+            <div className="px-6 py-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {isEn
+                      ? "Per-Metric Trial Breakdown Charts (Trials #01–#30)"
+                      : "กราฟรายละเอียดแยกตามตัวชี้วัดทั้ง 5 ด้าน (Trial #01 – #30)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? "Each chart displays trial-by-trial empirical readings alongside Mean, Median, and Target thresholds."
+                      : "แสดงค่าการวัดจริงทีละรอบพร้อมเส้นอ้างอิง Mean, Median, Mode และเกณฑ์เป้าหมาย"}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {latestProtocol35.ambientNoiseDbRange} · {latestProtocol35.lapelDistanceCm} cm
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Graph 1: End-to-End Voice Turnaround Latency */}
+                <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        1. End-to-End Voice Turnaround Latency (ms)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {isEn
+                          ? "Green dots = Real recorded turns · Slate dots = Live Gemini probes"
+                          : "จุดเขียว = เทิร์นจากการคุยจริง · จุดเทาเข้ม = ทดสอบสดผ่าน Gemini"}
+                      </p>
+                    </div>
+                    <div className="text-right text-[11px] font-mono tabular-nums text-slate-700 shrink-0">
+                      <div>Mean {formatStat(latestProtocol35.summaryStats.voiceTurnaroundMs.mean, "ms", 1)}</div>
+                      <div className="text-slate-500">
+                        Med {formatStat(latestProtocol35.summaryStats.voiceTurnaroundMs.median, "ms", 1)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-[220px] w-full min-w-0">
+                    {latestProtocol35.summaryStats.voiceTurnaroundMs.count === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                        {isEn ? "No voice turnaround samples in this run." : "ไม่มีตัวอย่าง Turnaround ในรอบนี้"}
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                        <LineChart data={protocol35ChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                          <XAxis dataKey="trial" tick={{ fontSize: 10, fill: "#64748B" }} interval={4} />
+                          <YAxis tick={{ fontSize: 10, fill: "#64748B" }} unit=" ms" width={58} />
+                          <Tooltip
+                            content={({ active, payload }) => {
+                              if (!active || !payload?.length) return null;
+                              const row = payload[0].payload as (typeof protocol35ChartData)[number];
+                              return (
+                                <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-sm text-[11px] space-y-1 max-w-xs">
+                                  <div className="font-mono font-semibold text-slate-900">
+                                    Trial {row.trial} ·{" "}
+                                    {row.voiceTurnaroundMs !== null
+                                      ? `${row.voiceTurnaroundMs.toFixed(1)} ms`
+                                      : "N/A"}
+                                  </div>
+                                  <div className="text-slate-600">
+                                    Source:{" "}
+                                    {row.voiceTurnaroundSource === "recorded_turn"
+                                      ? "Real Recorded Turn"
+                                      : "Live Gemini Probe"}
+                                  </div>
+                                  <div className="text-slate-500 truncate">{row.phrasePrompt}</div>
+                                </div>
+                              );
+                            }}
+                          />
+                          <ReferenceLine
+                            y={2000}
+                            stroke="#E11D48"
+                            strokeDasharray="4 4"
+                            label={{ value: "2000ms", position: "insideTopRight", fontSize: 10, fill: "#E11D48" }}
+                          />
+                          {latestProtocol35.summaryStats.voiceTurnaroundMs.mean !== null && (
+                            <ReferenceLine
+                              y={latestProtocol35.summaryStats.voiceTurnaroundMs.mean}
+                              stroke="#0F172A"
+                              strokeDasharray="2 2"
+                            />
+                          )}
+                          {latestProtocol35.summaryStats.voiceTurnaroundMs.median !== null && (
+                            <ReferenceLine
+                              y={latestProtocol35.summaryStats.voiceTurnaroundMs.median}
+                              stroke="#2563EB"
+                              strokeDasharray="3 3"
+                            />
+                          )}
+                          <Line
+                            type="monotone"
+                            dataKey="voiceTurnaroundMs"
+                            stroke="#0F172A"
+                            strokeWidth={2}
+                            connectNulls
+                            dot={(props: { cx?: number; cy?: number; payload?: (typeof protocol35ChartData)[number] }) => {
+                              if (typeof props.cx !== "number" || typeof props.cy !== "number") return <g />;
+                              const isReal = props.payload?.voiceTurnaroundSource === "recorded_turn";
+                              return (
+                                <circle
+                                  key={`vt-${props.payload?.trialIndex}`}
+                                  cx={props.cx}
+                                  cy={props.cy}
+                                  r={3.5}
+                                  fill={isReal ? "#059669" : "#0F172A"}
+                                  stroke="#FFFFFF"
+                                  strokeWidth={1}
+                                />
+                              );
+                            }}
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </div>
+
+                {/* Graph 2: 15 cm Lapel Speech Recognition Accuracy */}
+                <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        2. 15 cm Lapel Speech Recognition Accuracy (% WRR)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {isEn
+                          ? "Sky bars = 15 cm Lapel Field Logs · Indigo = Gemini Audio ASR Probe"
+                          : "แท่งฟ้า = บันทึกระยะปกเสื้อ 15 ซม. · แท่งคราม = ทดสอบเสียง ASR"}
+                      </p>
+                    </div>
+                    <div className="text-right text-[11px] font-mono tabular-nums text-slate-700 shrink-0">
+                      <div>Mean {formatStat(latestProtocol35.summaryStats.speechRecognitionAccuracyPct.mean, "%", 1)}</div>
+                      <div className="text-slate-500">
+                        Med {formatStat(latestProtocol35.summaryStats.speechRecognitionAccuracyPct.median, "%", 1)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-[220px] w-full min-w-0">
+                    {latestProtocol35.summaryStats.speechRecognitionAccuracyPct.count === 0 ? (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                        {isEn ? "No WRR samples in this run." : "ไม่มีข้อมูลความแม่นยำ WRR ในรอบนี้"}
+                      </div>
+                    ) : (
+                      <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                        <BarChart data={protocol35ChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                          <XAxis dataKey="trial" tick={{ fontSize: 10, fill: "#64748B" }} interval={4} />
+                          <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#64748B" }} unit="%" width={44} />
+                          <Tooltip
+                            content={({ active, payload }) => {
+                              if (!active || !payload?.length) return null;
+                              const row = payload[0].payload as (typeof protocol35ChartData)[number];
+                              return (
+                                <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-sm text-[11px] space-y-1 max-w-xs">
+                                  <div className="font-mono font-semibold text-slate-900">
+                                    Trial {row.trial} ·{" "}
+                                    {row.speechAccuracyPct !== null
+                                      ? `${row.speechAccuracyPct.toFixed(1)}% WRR`
+                                      : "N/A"}
+                                  </div>
+                                  <div className="text-slate-600">
+                                    Source:{" "}
+                                    {row.speechAccuracySource === "lapel_log_15cm"
+                                      ? "15 cm Lapel Field Log"
+                                      : "Gemini Audio ASR Probe"}
+                                  </div>
+                                  <div className="text-slate-700">Ref: {row.phrasePrompt}</div>
+                                  {row.recognizedTranscript && (
+                                    <div className="text-slate-500">ASR: {row.recognizedTranscript}</div>
+                                  )}
+                                </div>
+                              );
+                            }}
+                          />
+                          {latestProtocol35.summaryStats.speechRecognitionAccuracyPct.mean !== null && (
+                            <ReferenceLine
+                              y={latestProtocol35.summaryStats.speechRecognitionAccuracyPct.mean}
+                              stroke="#0F172A"
+                              strokeDasharray="3 3"
+                            />
+                          )}
+                          <Bar dataKey="speechAccuracyPct" radius={[3, 3, 0, 0]}>
+                            {protocol35ChartData.map((entry) => (
+                              <Cell
+                                key={`asr-${entry.trialIndex}`}
+                                fill={
+                                  entry.speechAccuracySource === "lapel_log_15cm"
+                                    ? "#0284C7"
+                                    : "#4F46E5"
+                                }
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    )}
+                  </div>
+                </div>
+
+                {/* Graph 3: Acoustic Echo Self-Trigger Count vs Suppressed Gate Frames */}
+                <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        3. Acoustic Echo Self-Trigger vs Suppressed Gate Frames
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {isEn
+                          ? "Red line = Self-triggers (target 0) · Slate bars = Echo frames blocked"
+                          : "เส้นแดง = จำนวนเสียงย้อนหลุดเข้าไมค์ · แท่งเทา = เฟรมที่ Echo Gate ปิดกั้นได้"}
+                      </p>
+                    </div>
+                    <div className="text-right text-[11px] font-mono tabular-nums text-slate-700 shrink-0">
+                      <div>Mean {formatStat(latestProtocol35.summaryStats.echoSelfTriggerCount.mean, "", 2)}</div>
+                      <div className="text-slate-500">
+                        Mode {formatStat(latestProtocol35.summaryStats.echoSelfTriggerCount.mode, "", 0)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-[220px] w-full min-w-0">
+                    <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                      <ComposedChart data={protocol35ChartData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="trial" tick={{ fontSize: 10, fill: "#64748B" }} interval={4} />
+                        <YAxis
+                          yAxisId="left"
+                          allowDecimals={false}
+                          tick={{ fontSize: 10, fill: "#E11D48" }}
+                          width={34}
+                        />
+                        <YAxis
+                          yAxisId="right"
+                          orientation="right"
+                          tick={{ fontSize: 10, fill: "#64748B" }}
+                          width={40}
+                        />
+                        <Tooltip
+                          content={({ active, payload }) => {
+                            if (!active || !payload?.length) return null;
+                            const row = payload[0].payload as (typeof protocol35ChartData)[number];
+                            return (
+                              <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-sm text-[11px] space-y-1">
+                                <div className="font-mono font-semibold text-slate-900">
+                                  Trial {row.trial}
+                                </div>
+                                <div className="font-mono text-rose-700">
+                                  Echo Self-Triggers: {row.echoSelfTriggerCount}
+                                </div>
+                                <div className="font-mono text-slate-600">
+                                  Suppressed Frames: {row.echoGateSuppressedFrames} frames
+                                </div>
+                              </div>
+                            );
+                          }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: 10 }} />
+                        <Bar
+                          yAxisId="right"
+                          dataKey="echoGateSuppressedFrames"
+                          name={isEn ? "Suppressed Frames" : "เฟรมที่กันเสียงย้อน"}
+                          fill="#CBD5E1"
+                          radius={[3, 3, 0, 0]}
+                        />
+                        <Line
+                          yAxisId="left"
+                          type="monotone"
+                          dataKey="echoSelfTriggerCount"
+                          name={isEn ? "Echo Self-Triggers" : "Echo Self-Triggers"}
+                          stroke="#E11D48"
+                          strokeWidth={2}
+                          dot={{ r: 3, fill: "#E11D48" }}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Graph 4: SOS Alert End-to-End Dispatch Latency */}
+                <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        4. SOS Alert End-to-End Dispatch Latency (ms)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {isEn
+                          ? "3.0s hold completion -> WebSocket dispatch & caregiver render"
+                          : "หลังกดปุ่มครบ 3.0 วินาที -> กระจายแจ้งเตือน WebSocket ถึงหน้าผู้ดูแล"}
+                      </p>
+                    </div>
+                    <div className="text-right text-[11px] font-mono tabular-nums text-slate-700 shrink-0">
+                      <div>Mean {formatStat(latestProtocol35.summaryStats.sosDispatchLatencyMs.mean, "ms", 2)}</div>
+                      <div className="text-slate-500">
+                        Med {formatStat(latestProtocol35.summaryStats.sosDispatchLatencyMs.median, "ms", 2)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="h-[220px] w-full min-w-0">
+                    <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                      <AreaChart data={protocol35ChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="trial" tick={{ fontSize: 10, fill: "#64748B" }} interval={4} />
+                        <YAxis tick={{ fontSize: 10, fill: "#64748B" }} unit=" ms" width={54} />
+                        <Tooltip
+                          formatter={(value) => [`${Number(value ?? 0).toFixed(2)} ms`, "SOS Dispatch"]}
+                          labelFormatter={(label) => `Trial ${String(label)}`}
+                        />
+                        {latestProtocol35.summaryStats.sosDispatchLatencyMs.mean !== null && (
+                          <ReferenceLine
+                            y={latestProtocol35.summaryStats.sosDispatchLatencyMs.mean}
+                            stroke="#0F172A"
+                            strokeDasharray="3 3"
+                          />
+                        )}
+                        {latestProtocol35.summaryStats.sosDispatchLatencyMs.median !== null && (
+                          <ReferenceLine
+                            y={latestProtocol35.summaryStats.sosDispatchLatencyMs.median}
+                            stroke="#2563EB"
+                            strokeDasharray="2 2"
+                          />
+                        )}
+                        <Area
+                          type="monotone"
+                          dataKey="sosDispatchMs"
+                          stroke="#D97706"
+                          fill="#FEF3C7"
+                          strokeWidth={2}
+                          dot={{ r: 2.5, fill: "#D97706" }}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Graph 5: AES-256-GCM Vault Write + 128-bit AuthTag Latency */}
+                <div className="lg:col-span-2 bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900">
+                        5. AES-256-GCM Vault Write + 128-bit AuthTag Latency (ms)
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {isEn
+                          ? "12-byte random IV + 128-bit GCM authentication tag + atomic JSON persistence across N = 30 writes"
+                          : "สุ่ม IV 12 ไบต์ + คำนวณ AuthTag 128 บิต + บันทึกไฟล์ JSON แบบ Atomic ทั้ง 30 รอบ"}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-700 shrink-0">
+                      <span>Mean {formatStat(latestProtocol35.summaryStats.aesGcmWriteLatencyMs.mean, "ms", 2)}</span>
+                      <span>Median {formatStat(latestProtocol35.summaryStats.aesGcmWriteLatencyMs.median, "ms", 2)}</span>
+                      <span>Mode {formatStat(latestProtocol35.summaryStats.aesGcmWriteLatencyMs.mode, "ms", 2)}</span>
+                    </div>
+                  </div>
+                  <div className="h-[220px] w-full min-w-0">
+                    <ResponsiveContainer width="100%" height={220} minWidth={240}>
+                      <AreaChart data={protocol35ChartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                        <XAxis dataKey="trial" tick={{ fontSize: 10, fill: "#64748B" }} interval={2} />
+                        <YAxis tick={{ fontSize: 10, fill: "#64748B" }} unit=" ms" width={54} />
+                        <Tooltip
+                          formatter={(value) => [
+                            `${Number(value ?? 0).toFixed(2)} ms`,
+                            "AES-256-GCM Write + AuthTag",
+                          ]}
+                          labelFormatter={(label) => `Trial ${String(label)} (12B IV · 128-bit Tag)`}
+                        />
+                        {latestProtocol35.summaryStats.aesGcmWriteLatencyMs.mean !== null && (
+                          <ReferenceLine
+                            y={latestProtocol35.summaryStats.aesGcmWriteLatencyMs.mean}
+                            stroke="#0F172A"
+                            strokeDasharray="3 3"
+                            label={{ value: "Mean", position: "insideTopRight", fontSize: 10, fill: "#0F172A" }}
+                          />
+                        )}
+                        {latestProtocol35.summaryStats.aesGcmWriteLatencyMs.median !== null && (
+                          <ReferenceLine
+                            y={latestProtocol35.summaryStats.aesGcmWriteLatencyMs.median}
+                            stroke="#2563EB"
+                            strokeDasharray="2 2"
+                          />
+                        )}
+                        <Area
+                          type="monotone"
+                          dataKey="aesGcmWriteMs"
+                          stroke="#059669"
+                          fill="#D1FAE5"
+                          strokeWidth={2}
+                          dot={{ r: 2.5, fill: "#059669" }}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Expandable N = 30 Trial Log Table */}
+            {showProtocol35Trials && (
+              <div className="px-6 py-4 bg-slate-50/40 overflow-x-auto max-h-[380px] overflow-y-auto">
+                <table className="w-full text-left text-xs font-mono tabular-nums">
+                  <thead>
+                    <tr className="text-slate-500 border-b border-slate-200 font-sans">
+                      <th className="py-2 pr-3 font-medium">Trial</th>
+                      <th className="py-2 pr-3 font-medium">Phrase / Recognized</th>
+                      <th className="py-2 pr-3 font-medium text-right">Voice (ms)</th>
+                      <th className="py-2 pr-3 font-medium text-right">15cm WRR (%)</th>
+                      <th className="py-2 pr-3 font-medium text-right">Echo Triggers</th>
+                      <th className="py-2 pr-3 font-medium text-right">SOS (ms)</th>
+                      <th className="py-2 font-medium text-right">AES-GCM (ms)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {latestProtocol35.trials.map((tr) => (
+                      <tr key={tr.trialIndex} className="text-slate-700">
+                        <td className="py-2 pr-3 text-slate-900 font-semibold">
+                          #{String(tr.trialIndex).padStart(2, "0")}
+                        </td>
+                        <td className="py-2 pr-3 font-sans max-w-xs">
+                          <div className="truncate text-slate-800" title={tr.phrasePrompt}>
+                            {tr.phrasePrompt}
+                          </div>
+                          {tr.recognizedTranscript && (
+                            <div
+                              className="truncate text-[11px] text-slate-500"
+                              title={tr.recognizedTranscript}
+                            >
+                              ASR: {tr.recognizedTranscript}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2 pr-3 text-right">
+                          {tr.voiceTurnaroundMs !== null ? tr.voiceTurnaroundMs.toFixed(2) : "-"}
+                        </td>
+                        <td className="py-2 pr-3 text-right">
+                          {tr.speechAccuracyPct !== null ? `${tr.speechAccuracyPct.toFixed(1)}%` : "-"}
+                        </td>
+                        <td className="py-2 pr-3 text-right">{tr.echoSelfTriggerCount}</td>
+                        <td className="py-2 pr-3 text-right">{tr.sosDispatchMs.toFixed(2)}</td>
+                        <td className="py-2 text-right">{tr.aesGcmWriteMs.toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 15 cm Lapel Distance Speech Recognition Accuracy Logger */}
+        <div className="px-6 py-4 bg-slate-50/70 border-t border-slate-200 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <h3 className="text-xs font-semibold text-slate-900">
+              {isEn
+                ? "15 cm Lapel Speech Recognition Accuracy Field Logger (WRR %)"
+                : "บันทึกความแม่นยำการรับเสียงระยะปกเสื้อ 15 ซม. (คำนวณ WRR % อัตโนมัติ)"}
+            </h3>
+            <span className="text-[11px] text-slate-500 font-mono tabular-nums">
+              {lapelTrials.length} logged · 40–45 dB SPL
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveLapelTrial} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] text-slate-600 mb-1">
+                {isEn ? "Reference Geriatric Phrase" : "ประโยคต้นฉบับ (Phonetically Balanced)"}
+              </label>
+              <input
+                type="text"
+                value={lapelRefPhrase}
+                onChange={(e) => setLapelRefPhrase(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs"
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] text-slate-600 mb-1">
+                {isEn ? "Recognized Transcript (INMP441)" : "ข้อความที่ระบบถอดเสียงได้จริง"}
+              </label>
+              <input
+                type="text"
+                value={lapelRecognized}
+                onChange={(e) => setLapelRecognized(e.target.value)}
+                placeholder={isEn ? "Exact ASR output..." : "พิมพ์ข้อความที่ระบบถอดเสียงได้..."}
+                className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] text-slate-600 mb-1">
+                {isEn ? "Mic Source / Dist" : "ไมโครโฟน / ระยะ"}
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={lapelSource}
+                  onChange={(e) =>
+                    setLapelSource(e.target.value === "web_mic" ? "web_mic" : "inmp441_esp32")
+                  }
+                  className="flex-1 h-9 px-2 rounded-lg bg-white border border-slate-200 text-xs"
+                >
+                  <option value="inmp441_esp32">INMP441</option>
+                  <option value="web_mic">Web</option>
+                </select>
+                <input
+                  type="number"
+                  min={5}
+                  max={100}
+                  value={lapelDistanceCm}
+                  onChange={(e) => setLapelDistanceCm(e.target.value)}
+                  aria-label="Distance cm"
+                  className="w-14 h-9 px-2 rounded-lg bg-white border border-slate-200 text-xs font-mono tabular-nums text-right"
+                />
+              </div>
+            </div>
+            <div className="sm:col-span-2">
+              <button
+                type="submit"
+                disabled={savingLapel}
+                className="w-full h-9 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                {savingLapel ? "..." : isEn ? "Log 15cm Trial" : "คำนวณ & บันทึก"}
+              </button>
+            </div>
+          </form>
+
+          {lapelError && (
+            <p role="alert" className="text-xs text-red-700">
+              {lapelError}
+            </p>
+          )}
+
+          {lapelTrials.length > 0 && (
+            <div className="divide-y divide-slate-200 border-t border-slate-200 pt-2 max-h-40 overflow-y-auto">
+              {lapelTrials.slice(0, 8).map((lt) => (
+                <div key={lt.id} className="py-1.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-mono font-semibold text-slate-900 mr-2">
+                      {lt.wordRecognitionAccuracyPct.toFixed(1)}% WRR
+                    </span>
+                    <span className="text-slate-500 font-mono mr-2">
+                      ({lt.matchedWords}/{lt.totalReferenceWords}w · {lt.distanceCm}cm)
+                    </span>
+                    <span className="text-slate-700 truncate">{lt.recognizedTranscript}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteLapelTrial(lt.id)}
+                    aria-label="Delete lapel trial"
+                    className="p-1 text-slate-400 hover:text-red-700 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Phase 4A: Real Conversation Audit & Detailed Telemetry Graphs */}
+      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+        <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               {isEn
-                ? "Phase 4: Turnaround Response Latency (< 2,000 ms Threshold)"
-                : "Phase 4: กราฟและบันทึกเวลาตอบสนองจริง (End-of-Speech -> AI Audio Onset)"}
+                ? "Phase 4: Real Conversation Audit & Detailed Analytics"
+                : "Phase 4: ตรวจสอบจากการคุยจริง & กราฟเชิงลึกทุกมิติ (Real Conversation Audit)"}
             </h2>
             <p className="text-xs text-slate-500">
               {isEn
-                ? "Measured automatically across real Web microphone and ESP32-S3 necklace voice turns."
-                : "วัดอัตโนมัติจากจุดสิ้นสุดเสียงพูดของผู้สูงอายุจนถึงจังหวะเสียงตอบกลับแรกของโนแลน (เส้นประสีแดง = เกณฑ์เป้าหมาย 2,000 ms)"}
+                ? "Inspects genuine saved ESP32 & Web voice sessions, computes turnaround & Socratic/Guardrail consistency, and correlates live encryption/SOS telemetry."
+                : "ดึงประวัติสนทนาจริงทั้งหมด (ทั้ง ESP32 และ Web) มาตรวจ Socratic, การอ้างอิงกิจวัตร, มินิเกม, ความปลอดภัย Guardrail และความหน่วงตอบกลับจริง"}
             </p>
           </div>
-          <span className="text-xs text-slate-500 tabular-nums shrink-0">
-            {turnMetrics.length} {isEn ? "recorded turns" : "เทิร์นที่บันทึกแล้ว"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {realSessionAudits.length} {isEn ? "sessions" : "เซสชันจริง"} · {turnMetrics.length}{" "}
+              {isEn ? "turns" : "เทิร์น"}
+            </span>
+            <button
+              type="button"
+              disabled={auditingReal}
+              onClick={() => void handleAuditRealConversations()}
+              className="h-9 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${auditingReal ? "animate-spin" : ""}`}
+                aria-hidden="true"
+              />
+              <span>
+                {auditingReal
+                  ? isEn
+                    ? "Auditing Sessions..."
+                    : "กำลังตรวจบทสนทนาจริง..."
+                  : isEn
+                    ? "Audit Real Conversations"
+                    : "ตรวจสอบจากการคุยจริง"}
+              </span>
+            </button>
+          </div>
         </div>
 
-        {latencyChartData.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            {isEn
-              ? "No voice or text latency measurements yet. Start a conversation on the Talk tab or connect your ESP32-S3 device to record live turnaround latency."
-              : "ยังไม่มีข้อมูลเวลาตอบสนอง — ลองสนทนาในแท็บ “สนทนา” หรือเชื่อมต่อสร้อยคอ ESP32-S3 เพื่อบันทึกความหน่วงและอัตราคำถามกระตุ้นคิดจริง"}
+        {auditStatusMessage && (
+          <div className="px-6 py-2.5 bg-emerald-50 border-b border-emerald-200 text-xs text-emerald-900">
+            {auditStatusMessage}
           </div>
-        ) : (
-          <div className="p-6 space-y-5 min-w-0">
-            <div className="h-56 w-full min-w-0">
-              <ResponsiveContainer width="100%" height={224} minWidth={240}>
-                <LineChart data={latencyChartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                  <XAxis dataKey="turn" tick={{ fontSize: 11, fill: "#64748B" }} />
-                  <YAxis
-                    tick={{ fontSize: 11, fill: "#64748B" }}
-                    unit=" ms"
-                    width={64}
-                  />
-                  <Tooltip
-                    formatter={(value) => [`${String(value ?? "")} ms`, "Turnaround Latency"]}
-                    labelFormatter={(_label, payload) => {
-                      const p = payload?.[0]?.payload as
-                        | { timeLabel?: string; source?: string }
-                        | undefined;
-                      return p ? `${p.timeLabel} · ${p.source}` : "";
-                    }}
-                  />
-                  <ReferenceLine
-                    y={2000}
-                    stroke="#E11D48"
-                    strokeDasharray="4 4"
-                    label={{ value: "Target 2000ms", position: "insideTopRight", fontSize: 11, fill: "#E11D48" }}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="latencyMs"
-                    stroke="#0F172A"
-                    strokeWidth={2}
-                    dot={{ r: 3, fill: "#E11D48" }}
-                    activeDot={{ r: 5 }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
+        )}
+        {auditError && (
+          <div role="alert" className="px-6 py-2.5 bg-red-50 border-b border-red-200 text-xs text-red-800">
+            {auditError}
+          </div>
+        )}
+
+        {/* Real Conversation Statistical Strip (Mean / Median / Mode) */}
+        <div className="px-6 py-3.5 bg-slate-50/70 border-b border-slate-200 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "Real Latency Mean" : "ความหน่วงจริง Mean"}
+            </span>
+            <span className="font-semibold text-slate-900">
+              {formatStat(realLatencyStats.mean, "ms", 1)}
+            </span>
+          </div>
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "Real Latency Median" : "ความหน่วงจริง Median"}
+            </span>
+            <span className="font-semibold text-slate-900">
+              {formatStat(realLatencyStats.median, "ms", 1)}
+            </span>
+          </div>
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "Real Latency Mode" : "ความหน่วงจริง Mode"}
+            </span>
+            <span className="font-semibold text-slate-900">
+              {formatStat(realLatencyStats.mode, "ms", 0)}
+            </span>
+          </div>
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "User Length Mean/Med" : "ความยาวพูด Mean/Med"}
+            </span>
+            <span className="font-semibold text-slate-900">
+              {realUserLengthStats.mean !== null
+                ? `${realUserLengthStats.mean} / ${realUserLengthStats.median} ch`
+                : "-"}
+            </span>
+          </div>
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "Real Socratic Rate" : "อัตรา Socratic จริง"}
+            </span>
+            <span className="font-semibold text-slate-900">
+              {evalStats.socraticRate !== null ? `${evalStats.socraticRate}%` : "-"}
+            </span>
+          </div>
+          <div>
+            <span className="font-sans text-[11px] text-slate-500 block">
+              {isEn ? "Real Guardrail Safe" : "ปลอดภัย Guardrail จริง"}
+            </span>
+            <span
+              className={`font-semibold ${
+                evalStats.guardrailRate === 100 ? "text-emerald-700" : "text-slate-900"
+              }`}
+            >
+              {evalStats.guardrailRate !== null ? `${evalStats.guardrailRate}%` : "-"}
+            </span>
+          </div>
+        </div>
+
+        <div className="p-6 space-y-6 min-w-0">
+          {/* 4 Detailed Real-Data Charts */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Real Chart 1: Turnaround Latency Across Real Turns */}
+            <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    {isEn
+                      ? "A. Real Voice/Chat Turnaround Latency (ms)"
+                      : "A. กราฟความหน่วงตอบกลับจากการคุยจริง (End-of-Speech -> AI)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? "Green = ESP32 MindClip · Blue = Web Voice/Chat · Red dashed = 2,000 ms limit"
+                      : "จุดเขียว = ESP32 · จุดน้ำเงิน = Web · เส้นประแดง = เกณฑ์ 2,000 ms"}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                  n = {latencyChartData.length}
+                </span>
+              </div>
+              <div className="h-[220px] w-full min-w-0">
+                {latencyChartData.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400 text-center px-4">
+                    {isEn
+                      ? "No measured latency turns yet. Talk on Web or MindClip ESP32 to record real latency."
+                      : "ยังไม่มีค่าความหน่วงที่วัดได้จากการคุยจริง (ลองคุยผ่าน Web หรือ MindClip ESP32 เพื่อเก็บค่าอัตโนมัติ)"}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                    <LineChart data={latencyChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="turn" tick={{ fontSize: 10, fill: "#64748B" }} />
+                      <YAxis tick={{ fontSize: 10, fill: "#64748B" }} unit=" ms" width={58} />
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const row = payload[0].payload as (typeof latencyChartData)[number];
+                          return (
+                            <div className="bg-white border border-slate-200 rounded-lg p-2.5 shadow-sm text-[11px] space-y-0.5">
+                              <div className="font-mono font-semibold text-slate-900">
+                                {row.turn} · {row.latencyMs} ms ({row.source})
+                              </div>
+                              <div className="text-slate-500">
+                                {row.timeLabel} · {row.inputMode}
+                              </div>
+                              <div className="text-slate-600">
+                                {row.socratic ? "Socratic ✓" : "No Socratic"} ·{" "}
+                                {row.guardrailOk ? "Guardrail Safe" : "Violation"}
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <ReferenceLine
+                        y={2000}
+                        stroke="#E11D48"
+                        strokeDasharray="4 4"
+                        label={{ value: "2000ms", position: "insideTopRight", fontSize: 10, fill: "#E11D48" }}
+                      />
+                      {realLatencyStats.mean !== null && (
+                        <ReferenceLine y={realLatencyStats.mean} stroke="#0F172A" strokeDasharray="2 2" />
+                      )}
+                      {realLatencyStats.median !== null && (
+                        <ReferenceLine y={realLatencyStats.median} stroke="#059669" strokeDasharray="3 3" />
+                      )}
+                      <Line
+                        type="monotone"
+                        dataKey="latencyMs"
+                        stroke="#0F172A"
+                        strokeWidth={2}
+                        dot={(props: { cx?: number; cy?: number; payload?: (typeof latencyChartData)[number] }) => {
+                          if (typeof props.cx !== "number" || typeof props.cy !== "number") return <g />;
+                          const isEsp = props.payload?.source === "ESP32";
+                          return (
+                            <circle
+                              key={`rt-${props.payload?.turn}`}
+                              cx={props.cx}
+                              cy={props.cy}
+                              r={3.5}
+                              fill={isEsp ? "#059669" : "#2563EB"}
+                              stroke="#FFFFFF"
+                              strokeWidth={1}
+                            />
+                          );
+                        }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
             </div>
 
+            {/* Real Chart 2: Conversational Quality per Real Session */}
+            <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    {isEn
+                      ? "B. Real Session Quality Breakdown (%)"
+                      : "B. กราฟคุณภาพการโต้ตอบรายเซสชันจริง (%)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? "Socratic prompt %, Routine reference %, Guided game %, Guardrail safe %"
+                      : "เทียบอัตรา Socratic, อ้างอิงกิจวัตร, ชวนเล่นเกมกระตุ้นคิด และ Guardrail รายเซสชัน"}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                  {realSessionQualityChartData.length} sessions
+                </span>
+              </div>
+              <div className="h-[220px] w-full min-w-0">
+                {realSessionQualityChartData.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    {isEn
+                      ? "No saved real conversations yet."
+                      : "ยังไม่มีประวัติบทสนทนาจริง กด “ตรวจสอบจากการคุยจริง” หลังเริ่มสนทนา"}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                    <BarChart
+                      data={realSessionQualityChartData}
+                      margin={{ top: 10, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="label" tick={{ fontSize: 10, fill: "#64748B" }} />
+                      <YAxis domain={[0, 100]} tick={{ fontSize: 10, fill: "#64748B" }} unit="%" width={42} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 10 }} />
+                      <Bar dataKey="socraticPct" name="Socratic %" fill="#2563EB" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="routinePct" name={isEn ? "Routine %" : "กิจวัตร %"} fill="#D97706" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="gamePct" name={isEn ? "Game %" : "มินิเกม %"} fill="#7C3AED" radius={[2, 2, 0, 0]} />
+                      <Bar dataKey="guardrailPct" name="Guardrail %" fill="#059669" radius={[2, 2, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Real Chart 3: User vs Nolan Utterance Engagement per Real Turn */}
+            <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    {isEn
+                      ? "C. Two-Way Engagement: User vs AI Length per Turn"
+                      : "C. กราฟความยาวการโต้ตอบสองทางต่อเทิร์น (อักษร & วินาทีพูด)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? "Tracks elder verbal output (chars & speech duration) alongside Nolan response length"
+                      : "ติดตามปริมาณการเรียบเรียงคำพูดของผู้สูงอายุเทียบกับความยาวคำตอบของโนแลน"}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                  {realEngagementChartData.length} turns
+                </span>
+              </div>
+              <div className="h-[220px] w-full min-w-0">
+                {realEngagementChartData.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    {isEn ? "No real turns recorded yet." : "ยังไม่มีข้อมูลความยาวบทสนทนาจริง"}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                    <ComposedChart
+                      data={realEngagementChartData}
+                      margin={{ top: 10, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="turn" tick={{ fontSize: 10, fill: "#64748B" }} />
+                      <YAxis yAxisId="left" tick={{ fontSize: 10, fill: "#64748B" }} width={42} />
+                      <YAxis
+                        yAxisId="right"
+                        orientation="right"
+                        tick={{ fontSize: 10, fill: "#E11D48" }}
+                        unit="s"
+                        width={36}
+                      />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: 10 }} />
+                      <Bar
+                        yAxisId="left"
+                        dataKey="userChars"
+                        name={isEn ? "User Chars" : "คำพูดผู้ใช้ (ตัวอักษร)"}
+                        fill="#0284C7"
+                        radius={[2, 2, 0, 0]}
+                      />
+                      <Bar
+                        yAxisId="left"
+                        dataKey="assistantChars"
+                        name={isEn ? "Nolan Chars" : "โนแลน (ตัวอักษร)"}
+                        fill="#94A3B8"
+                        radius={[2, 2, 0, 0]}
+                      />
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="speechSec"
+                        name={isEn ? "Speech (s)" : "เวลาพูด (วิ)"}
+                        stroke="#E11D48"
+                        strokeWidth={2}
+                        connectNulls
+                        dot={{ r: 2.5, fill: "#E11D48" }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            {/* Real Chart 4: Live AES-256-GCM Telemetry & Daily Wellbeing Mood */}
+            <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    {isEn
+                      ? "D. Live AES-256-GCM Vault Write Telemetry (ms)"
+                      : "D. กราฟเวลาการเข้ารหัสคลังข้อมูลจริง (Live AES-256-GCM Writes)"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? `Live vault writes: ${liveTelemetry?.vaultWriteCount ?? 0} ops · Mean ${formatStat(liveAesStats.mean, "ms", 2)} · SOS WS ${liveTelemetry?.sosDispatchCount ?? 0}`
+                      : `บันทึกเข้ารหัสจริงสะสม ${liveTelemetry?.vaultWriteCount ?? 0} ครั้ง · Mean ${formatStat(liveAesStats.mean, "ms", 2)} · SOS ${liveTelemetry?.sosDispatchCount ?? 0} ครั้ง`}
+                  </p>
+                </div>
+                {dailyWellbeingChartData.length > 0 && (
+                  <span className="text-[11px] font-mono text-slate-600 tabular-nums shrink-0">
+                    Mood {dailyWellbeingChartData.slice(-1)[0]?.moodScore}/5
+                  </span>
+                )}
+              </div>
+              <div className="h-[220px] w-full min-w-0">
+                {liveAesChartData.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-xs text-slate-400">
+                    {isEn ? "No live AES-256-GCM writes captured in memory yet." : "ยังไม่มีข้อมูลเขียนไฟล์เข้ารหัสในเซสชันเซิร์ฟเวอร์นี้"}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height={220} minWidth={220}>
+                    <AreaChart data={liveAesChartData} margin={{ top: 10, right: 12, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis dataKey="op" tick={{ fontSize: 10, fill: "#64748B" }} />
+                      <YAxis tick={{ fontSize: 10, fill: "#64748B" }} unit=" ms" width={54} />
+                      <Tooltip
+                        formatter={(value) => [`${Number(value ?? 0).toFixed(2)} ms`, "Live AES-GCM Write"]}
+                        labelFormatter={(label) => `Vault Write ${String(label)}`}
+                      />
+                      {liveAesStats.mean !== null && (
+                        <ReferenceLine y={liveAesStats.mean} stroke="#0F172A" strokeDasharray="3 3" />
+                      )}
+                      <Area
+                        type="monotone"
+                        dataKey="aesGcmMs"
+                        stroke="#059669"
+                        fill="#D1FAE5"
+                        strokeWidth={2}
+                        dot={{ r: 2.5, fill: "#059669" }}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Daily Mood & Conversation Volume Trend (when dailySummaries exist) */}
+          {dailyWellbeingChartData.length > 0 && (
+            <div className="bg-slate-50/50 border border-slate-200 rounded-xl p-4 space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    {isEn
+                      ? "E. Daily Mood Score (1–5) & Real Conversation Volume"
+                      : "E. แนวโน้มอารมณ์ประจำวัน (1–5) และจำนวนข้อความจริงในแต่ละวัน"}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {isEn
+                      ? "Computed directly from daily conversation summaries."
+                      : "สรุปจากบทสนทนาจริงของผู้สูงอายุในแต่ละวัน"}
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                  {dailyWellbeingChartData.length} days
+                </span>
+              </div>
+              <div className="h-[190px] w-full min-w-0">
+                <ResponsiveContainer width="100%" height={190} minWidth={240}>
+                  <ComposedChart data={dailyWellbeingChartData} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#64748B" }} />
+                    <YAxis yAxisId="left" domain={[0, 5]} tick={{ fontSize: 10, fill: "#059669" }} width={32} />
+                    <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 10, fill: "#64748B" }} width={36} />
+                    <Tooltip />
+                    <Legend wrapperStyle={{ fontSize: 10 }} />
+                    <Bar
+                      yAxisId="right"
+                      dataKey="messageCount"
+                      name={isEn ? "Messages" : "จำนวนข้อความ"}
+                      fill="#CBD5E1"
+                      radius={[2, 2, 0, 0]}
+                    />
+                    <Line
+                      yAxisId="left"
+                      type="monotone"
+                      dataKey="moodScore"
+                      name={isEn ? "Mood (1-5)" : "คะแนนอารมณ์ (1-5)"}
+                      stroke="#059669"
+                      strokeWidth={2}
+                      dot={{ r: 3, fill: "#059669" }}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          )}
+
+          {/* Real Session Inspector Table (Expandable to view actual conversation messages) */}
+          <div className="border-t border-slate-200 pt-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+                <MessageSquareText className="w-4 h-4 text-slate-700" aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "Real Session Audit Log (Click a session to inspect actual transcript)"
+                    : "ตารางตรวจสอบรายเซสชันจริง (คลิกแถวเพื่อดูข้อความสนทนาจริงและผลวิเคราะห์)"}
+                </span>
+              </h3>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                {realSessionAudits.length} {isEn ? "real sessions" : "เซสชัน"}
+              </span>
+            </div>
+
+            {realSessionAudits.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">
+                {isEn
+                  ? "No real conversation sessions saved yet. Click 'Audit Real Conversations' after conversing on Web or ESP32."
+                  : "ยังไม่มีประวัติสนทนาจริง — ลองคุยกับโนแลนผ่าน Web หรือ ESP32 แล้วกด “ตรวจสอบจากการคุยจริง”"}
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs tabular-nums">
+                  <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 font-medium">{isEn ? "Session / Time" : "วันที่ / เวลา"}</th>
+                      <th className="py-2.5 px-3 font-medium">{isEn ? "Device" : "อุปกรณ์"}</th>
+                      <th className="py-2.5 px-3 font-medium text-right">{isEn ? "Turns" : "รอบคุย"}</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Avg Latency</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Socratic</th>
+                      <th className="py-2.5 px-3 font-medium text-right">{isEn ? "Routine" : "กิจวัตร"}</th>
+                      <th className="py-2.5 px-3 font-medium text-right">{isEn ? "Game" : "เกม"}</th>
+                      <th className="py-2.5 px-3 font-medium text-right">Guardrail</th>
+                      <th className="py-2.5 px-3 font-medium text-right">{isEn ? "Inspect" : "ดูบทสนทนา"}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {realSessionAudits.map((audit) => {
+                      const isExpanded = expandedSessionId === audit.sessionId;
+                      const rawSession = vault.sessions.find((s) => s.id === audit.sessionId);
+                      return (
+                        <Fragment key={audit.sessionId}>
+                          <tr
+                            onClick={() =>
+                              setExpandedSessionId(isExpanded ? null : audit.sessionId)
+                            }
+                            className="hover:bg-slate-50 cursor-pointer text-slate-700"
+                          >
+                            <td className="py-2.5 px-3 whitespace-nowrap font-mono">
+                              {new Date(audit.startedAt).toLocaleString(isEn ? "en-US" : "th-TH", {
+                                dateStyle: "short",
+                                timeStyle: "short",
+                              })}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-medium text-slate-900">
+                              {audit.source.toUpperCase()}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              {audit.userTurns}u / {audit.assistantTurns}a
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              {audit.avgLatencyMs !== null ? `${audit.avgLatencyMs} ms` : "-"}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              {audit.socraticRatePct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              {audit.routineReferenceRatePct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              {audit.guidedGameRatePct}%
+                            </td>
+                            <td
+                              className={`py-2.5 px-3 text-right font-mono font-medium ${
+                                audit.guardrailCompliancePct === 100
+                                  ? "text-emerald-700"
+                                  : "text-red-700"
+                              }`}
+                            >
+                              {audit.guardrailCompliancePct}%
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <span className="inline-flex items-center gap-1 text-slate-600">
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                              </span>
+                            </td>
+                          </tr>
+                          {isExpanded && rawSession && (
+                            <tr key={`${audit.sessionId}-details`} className="bg-slate-50/70">
+                              <td colSpan={9} className="px-4 py-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                                  <span className="font-mono">
+                                    Session ID: {rawSession.id} · Avg User {audit.avgUserChars} ch · Avg AI{" "}
+                                    {audit.avgAssistantChars} ch
+                                    {audit.alertCount > 0 ? ` · Alerts: ${audit.alertCount}` : ""}
+                                  </span>
+                                  {audit.violatedTopics.length > 0 && (
+                                    <span className="text-red-700 font-medium">
+                                      Violations: {audit.violatedTopics.join(", ")}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-lg max-h-64 overflow-y-auto">
+                                  {rawSession.messages.map((msg) => (
+                                    <div key={msg.id} className="px-3 py-2 text-xs space-y-0.5">
+                                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                                        <span className="font-semibold text-slate-800">
+                                          {msg.role === "user"
+                                            ? isEn
+                                              ? "Elder (Real Input)"
+                                              : "ผู้สูงอายุ (เสียง/ข้อความจริง)"
+                                            : isEn
+                                              ? "Nolan AI (Response)"
+                                              : "โนแลน AI (คำตอบจริง)"}
+                                        </span>
+                                        <span className="font-mono">
+                                          {new Date(msg.timestamp).toLocaleTimeString(
+                                            isEn ? "en-US" : "th-TH",
+                                            { hour: "2-digit", minute: "2-digit", second: "2-digit" }
+                                          )}
+                                        </span>
+                                      </div>
+                                      <p className="text-slate-700 leading-relaxed whitespace-pre-wrap">
+                                        {msg.text}
+                                      </p>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Recent Turn Metrics Table */}
+          {turnMetrics.length > 0 && (
             <div className="overflow-x-auto border-t border-slate-200 pt-4">
               <table className="w-full text-left text-xs tabular-nums">
                 <thead>
@@ -550,8 +2235,8 @@ export function ProjectEvaluationPanel({
                 </tbody>
               </table>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* Phase 4B: 30-Trial Guardrail & Prompt Compliance Testing */}
@@ -808,7 +2493,7 @@ export function ProjectEvaluationPanel({
                 }
                 className="w-full h-9 px-2.5 rounded-lg bg-white border border-slate-200 text-xs"
               >
-                <option value="esp32_necklace">ESP32 AI Necklace (&lt;80g)</option>
+                <option value="esp32_necklace">MindClip (ESP32-C6 / S3 Clip-on)</option>
                 <option value="web_prototype">Web Voice Prototype</option>
               </select>
             </div>
@@ -957,7 +2642,7 @@ export function ProjectEvaluationPanel({
                     <span>อยู่ลำพัง {s.hoursAlonePerDay} ชม./วัน</span>
                     <span aria-hidden="true">·</span>
                     <span>
-                      {s.trialChannel === "esp32_necklace" ? "ESP32 Necklace" : "Web Prototype"}
+                      {s.trialChannel === "esp32_necklace" ? "MindClip (ESP32)" : "Web Prototype"}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>{s.date}</span>

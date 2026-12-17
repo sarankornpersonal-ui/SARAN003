@@ -134,7 +134,7 @@ export function CognitiveSecurityArchitecturePanel({
             <p className="text-xs text-slate-600 max-w-3xl leading-relaxed">
               {isThai
                 ? `ทำความเข้าใจกระบวนการคิด 6 ขั้นตอนของโนแลน ระบบรักษาความลับข้อมูลส่วนตัวของผู้สูงอายุ (${patientDisplayName}) การเข้ารหัส AES-256-GCM ที่ป้องกันการเจาะระบบ และการปรับตัวตามเวลา 6 ช่วงตลอดวัน`
-                : `Comprehensive breakdown of Nolan's 6-stage cognitive deliberation pipeline, AES-256-GCM zero-trust data encryption, time-of-day adaptive intelligence, and secure ESP32 necklace integration.`}
+                : `Comprehensive breakdown of Nolan's 6-stage cognitive deliberation pipeline, AES-256-GCM zero-trust data encryption, time-of-day adaptive intelligence, and secure MindClip (ESP32-C6/S3) integration.`}
             </p>
           </div>
 
@@ -384,7 +384,7 @@ export function CognitiveSecurityArchitecturePanel({
                   <span>ชั้นที่ 2 · การเข้ารหัสช่องทางส่งสัญญาณ (Data in Transit)</span>
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed">
-                  การส่งข้อมูลเสียงและคำพูดทั้งหมดทั้งจากเว็บเบราว์เซอร์และสร้อยคอ ESP32-S3 เดินทางผ่านช่องทาง <span className="font-semibold text-slate-900">WSS (WebSocket Secure over TLS 1.3 / SSL 256-bit)</span> โดยตรง
+                  การส่งข้อมูลเสียงและคำพูดทั้งหมดทั้งจากเว็บเบราว์เซอร์และคลิปหนีบ MindClip (ESP32-C6 / ESP32-S3) เดินทางผ่านช่องทาง <span className="font-semibold text-slate-900">WSS (WebSocket Secure over TLS 1.3 / SSL 256-bit)</span> โดยตรง
                 </p>
                 <p className="text-[11px] text-slate-500">
                   ผลลัพธ์: ป้องกันการดักฟังข้อมูลกลางทาง (Man-in-the-Middle Sniffing) บนเครือข่าย Wi-Fi ที่บ้านหรือเครือข่ายสาธารณะ 100%
@@ -401,7 +401,7 @@ export function CognitiveSecurityArchitecturePanel({
                   ตัวบอร์ด ESP32 ไม่เคยเก็บข้อมูลประวัติส่วนตัวใดๆ ไว้ที่ตัวชิป โดยใช้เพียง <span className="font-semibold text-slate-900">Device Token แบบสุ่ม 192-bit Entropy</span> และเซิร์ฟเวอร์จะเก็บเฉพาะ <span className="font-semibold text-slate-900">SHA-256 Hash</span> เท่านั้น พร้อมตรวจสอบด้วย <span className="font-mono text-xs">crypto.timingSafeEqual</span> ป้องกัน Timing Attacks
                 </p>
                 <p className="text-[11px] text-slate-500">
-                  ผลลัพธ์: หากผู้สูงอายุทำสร้อยคอหล่นหาย ผู้ที่เก็บได้จะไม่สามารถกู้ข้อมูลส่วนตัวหรือแฮ็กเข้าสู่ระบบได้ และผู้ดูแลสามารถกดยกเลิกสิทธิ์ (Revoke) ได้ทันทีใน 1 วินาที
+                  ผลลัพธ์: หากผู้สูงอายุทำคลิปหนีบ MindClip หล่นหาย ผู้ที่เก็บได้จะไม่สามารถกู้ข้อมูลส่วนตัวหรือแฮ็กเข้าสู่ระบบได้ และผู้ดูแลสามารถกดยกเลิกสิทธิ์ (Revoke) ได้ทันทีใน 1 วินาที
                 </p>
               </div>
 
@@ -412,7 +412,7 @@ export function CognitiveSecurityArchitecturePanel({
                   <span>ชั้นที่ 4 · การยืนยันสิทธิ์ผู้ดูแล & ป้องกัน CSRF (Access Control)</span>
                 </div>
                 <p className="text-xs text-slate-700 leading-relaxed">
-                  หน้าแดชบอร์ดผู้ดูแลล็อกด้วย <span className="font-semibold text-slate-900">Passcode Hashed (PBKDF2)</span> และสร้าง Ephemeral Session Bearer Token เก็บไว้ใน React Memory เท่านั้น (ไม่บันทึกลง localStorage เพื่อป้องกัน XSS) พร้อมตรวจสอบ <span className="font-semibold text-slate-900">verifySameOrigin</span> ป้องกันการโจมตีแบบ CSRF
+                  หน้าแดชบอร์ดผู้ดูแลล็อกด้วย <span className="font-semibold text-slate-900">Passcode Hashed (scrypt)</span> และสร้าง Session Bearer Token (HMAC-SHA256 อายุ 12 ชม.) พร้อมเก็บโทเคน ESP32 ที่สร้างไว้ในคลังเข้ารหัส <span className="font-semibold text-slate-900">AES-256-GCM</span> เพื่อให้รีเฟรชหน้าเว็บแล้วข้อมูลและโทเคนไม่หาย พร้อมตรวจสอบ <span className="font-semibold text-slate-900">verifySameOrigin</span> ป้องกันการโจมตีแบบ CSRF
                 </p>
                 <p className="text-[11px] text-slate-500">
                   ผลลัพธ์: เว็บไซต์ภายนอกไม่สามารถยิงคำสั่งเข้ามาขโมยข้อมูลหรือปลดล็อกคลังผู้ดูแลได้
@@ -753,10 +753,10 @@ export function CognitiveSecurityArchitecturePanel({
               </div>
 
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
-                <p className="text-xs font-bold text-rose-600">3. พูดคุยเรียลไทม์</p>
-                <p className="text-sm font-semibold text-slate-900">Bidirectional I2S Audio</p>
+                <p className="text-xs font-bold text-rose-600">3. สถาปัตยกรรม MindClip Full-Duplex</p>
+                <p className="text-sm font-semibold text-slate-900">INMP441 → Gemini Live → MAX98357A</p>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  ESP32 ทำหน้าที่เพียงส่งเสียงไมค์ INMP441 (16kHz PCM16) และรับเสียงกลับมาเล่นออกลำโพง MAX98357A AI จึงจำทุกเรื่องได้โดยไม่ต้องโหลดไฟล์ใหญ่ลงตัวสร้อยคอ
+                  รับเสียงพูดภาษาไทยจากไมโครโฟน INMP441 บนคลิปหนีบ MindClip (16kHz PCM16) ส่งผ่านเซิร์ฟเวอร์ แล้วสตรีมเสียงคำตอบกลับไปออกลำโพง MAX98357A พร้อมปุ่มกดเริ่ม/หยุดและ SOS
                 </p>
               </div>
             </div>
@@ -771,8 +771,8 @@ export function CognitiveSecurityArchitecturePanel({
               </h2>
               <p className="text-xs text-slate-600">
                 {isThai
-                  ? "หากอุปกรณ์ ESP32 สร้อยคอหรือระบบเสียงมีปัญหา ให้ตรวจสอบตามขั้นตอนดังต่อไปนี้:"
-                  : "Step-by-step diagnostic checklist for common ESP32, audio hardware, and connection failures."}
+                  ? "หากอุปกรณ์คลิปหนีบ MindClip (ESP32) หรือระบบเสียงมีปัญหา ให้ตรวจสอบตามขั้นตอนดังต่อไปนี้:"
+                  : "Step-by-step diagnostic checklist for common MindClip ESP32, audio hardware, and connection failures."}
               </p>
             </div>
 
@@ -786,8 +786,8 @@ export function CognitiveSecurityArchitecturePanel({
                   <span className="text-[11px] font-mono text-rose-600">Network Issue</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-800">สาเหตุ & วิธีแก้: </span>
-                  ESP32 รองรับเฉพาะ Wi-Fi คลื่นความถี่ <span className="font-semibold text-slate-900">2.4 GHz เท่านั้น</span> (ไม่รองรับคลื่น 5 GHz) ให้ตรวจสอบว่า Router ปล่อยคลื่น 2.4 GHz หรือไม่ ตรวจสอบ SSID/Password ในโค้ด Arduino และอย่าวางบอร์ดในกล่องโลหะที่บดบังสัญญาณเสาอากาศ
+                  <span className="font-semibold text-slate-800">สาเหตุ &amp; วิธีแก้: </span>
+                  ESP32 รองรับเฉพาะ Wi-Fi คลื่นความถี่ <span className="font-semibold text-slate-900">2.4 GHz เท่านั้น</span> (ไม่รองรับคลื่น 5 GHz) ให้ตรวจสอบว่า Router ปล่อยคลื่น 2.4 GHz หรือไม่ ตรวจสอบ SSID/Password ในโค้ด Arduino และพอร์ต (<span className="font-mono">443</span> สำหรับ Cloud SSL หรือ <span className="font-mono">3000</span> สำหรับ LAN)
                 </p>
               </div>
 
@@ -795,13 +795,13 @@ export function CognitiveSecurityArchitecturePanel({
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-slate-900">
-                    2. เซิร์ฟเวอร์ตอบกลับ 401 Unauthorized หรือ Token Invalid
+                    2. เซิร์ฟเวอร์ตอบกลับ 401 Unauthorized หรือ 400 Bad Request
                   </h4>
-                  <span className="text-[11px] font-mono text-rose-600">Auth Token</span>
+                  <span className="text-[11px] font-mono text-rose-600">Auth / Rate</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-800">สาเหตุ & วิธีแก้: </span>
-                  Device Token ที่ใส่ในโค้ด Arduino ไม่ถูกต้อง หรือถูกกดยกเลิกสิทธิ์ (Revoked) ในแท็บ ESP32 ให้กดปุ่ม "สร้าง Device Token ใหม่สำหรับ ESP32" ในหน้าแดชบอร์ด แล้วคัดลอกค่า Token ใหม่ไปวางแทนที่ตัวแปร <span className="font-mono text-slate-900 font-semibold">DEVICE_TOKEN</span>
+                  <span className="font-semibold text-slate-800">สาเหตุ &amp; วิธีแก้: </span>
+                  ตรวจสอบว่า Device Token ในตัวแปร <span className="font-mono text-slate-900 font-semibold">DEVICE_TOKEN</span> ยังไม่ถูกเพิกถอน และ URL ต้องส่งพารามิเตอร์ <span className="font-mono text-slate-900 font-semibold">/ws/esp32?rate=16000&amp;mic=1&amp;board=esp32-c6&amp;token=...</span> ให้ครบถ้วนถูกต้อง
                 </p>
               </div>
 
@@ -809,15 +809,15 @@ export function CognitiveSecurityArchitecturePanel({
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-slate-900">
-                    3. ไมโครโฟนไม่มีเสียง หรือมีแต่เสียงซ่า/เสียงเอเลี่ยน (INMP441 Microphone Issue)
+                    3. ไมโครโฟน INMP441 ไม่รับเสียง หรือเสียงคำตอบไม่ออก MindClip
                   </h4>
-                  <span className="text-[11px] font-mono text-rose-600">I2S RX Wiring</span>
+                  <span className="text-[11px] font-mono text-rose-600">Hardware Sync</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-800">สาเหตุ & วิธีแก้: </span>
-                  1. ขา <span className="font-semibold text-slate-900">L/R ของ INMP441 ต้องต่อลง GND</span> เพื่อกำหนดให้ส่งเสียงช่องซ้าย (Left Channel 16-bit) หากลอยไว้เสียงจะซ่าหรืออ่านไม่ได้<br />
-                  2. ไฟเลี้ยง <span className="font-semibold text-slate-900">VDD ต้องใช้ 3.3V เท่านั้น</span> (ห้ามต่อ 5V เพราะชิปไมค์จะพัง)<br />
-                  3. ตรวจสอบการต่อสาย WS &#8594; GPIO 4, SCK &#8594; GPIO 5, SD &#8594; GPIO 13 (ใช้ได้ทั้ง ESP32 30-pin และ ESP32-S3)
+                  <span className="font-semibold text-slate-800">สาเหตุ &amp; วิธีแก้: </span>
+                  1. ตรวจสอบขา L/R ของ INMP441 ต่อลง GND (ใช้โหมด 32-bit Mono Left 16kHz)<br />
+                  2. ตรวจสอบว่าตัวเลือกช่องทางออกเสียงพูดไม่ได้ตั้งเป็น &quot;เฉพาะหน้าเว็บ&quot; (ควรตั้งเป็น &quot;เว็บ + คลิปหนีบ MindClip&quot; หรือ &quot;เฉพาะคลิปหนีบ&quot;)<br />
+                  3. หากกดปุ่มบนคลิปหนีบค้างไว้ในโหมดพัก ให้กดปุ่ม 1 ครั้งเพื่อให้สถานะสลับเป็น &quot;เริ่มการสนทนา&quot;
                 </p>
               </div>
 
@@ -830,7 +830,7 @@ export function CognitiveSecurityArchitecturePanel({
                   <span className="text-[11px] font-mono text-rose-600">I2S TX Wiring</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-800">สาเหตุ & วิธีแก้: </span>
+                  <span className="font-semibold text-slate-800">สาเหตุ &amp; วิธีแก้: </span>
                   1. ขา <span className="font-semibold text-slate-900">VIN ของ MAX98357A แนะนำให้ต่อไฟ 5V</span> จากบอร์ดหรือพอร์ต USB เพื่อให้มีกำลังขับลำโพง 3W เต็มที่ (หากต่อ 3.3V เสียงจะเบามากและแตก)<br />
                   2. ตรวจสอบการต่อสาย LRC &#8594; GPIO 15, BCLK &#8594; GPIO 18, DIN &#8594; GPIO 21 (ไม่ใช้ขา 16/17 เพื่อให้ต่อได้กับบอร์ด ESP32 ทุกรุ่น)<br />
                   3. ขา <span className="font-semibold text-slate-900">SD ต่อเข้า 3.3V หรือ VIN</span> (ห้ามต่อ GND เพราะจะปิดเสียงแอมป์) ส่วนขา <span className="font-semibold text-slate-900">GAIN ปล่อยลอย (+9 dB)</span> หรือต่อ GND (+12 dB หากต้องการเสียงดังขึ้น)<br />
@@ -842,13 +842,13 @@ export function CognitiveSecurityArchitecturePanel({
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-slate-900">
-                    5. พูดแล้วโนแลนเงียบสนิท ไม่ตอบกลับ (AI Silence & Noise Gate)
+                    5. พูดแล้วน้องอุ่นใจเงียบสนิท ไม่ตอบกลับ (AI Silence &amp; Noise Gate)
                   </h4>
                   <span className="text-[11px] font-mono text-rose-600">Noise Gating</span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  <span className="font-semibold text-slate-800">สาเหตุ & วิธีแก้: </span>
-                  ระบบมี Noise Gate ป้องกันเสียงลมและเสียงรบกวน หากผู้ใช้พูดเบาเกินไปหรืออยู่ห่างจากไมค์เกิน 30 ซม. ระบบจะมองเป็นเสียงรบกวนและเงียบไว้ก่อน ให้ขยับไมค์เข้าใกล้ปากประมาณ 5-10 ซม. และพูดด้วยเสียงชัดเจน นอกจากนี้ให้ตรวจสอบว่าคีย์ GEMINI_API_KEY ในระบบยังมีโควตาเหลืออยู่หรือไม่
+                  <span className="font-semibold text-slate-800">สาเหตุ &amp; วิธีแก้: </span>
+                  ระบบมี Noise Gate บนเบราว์เซอร์ช่วยตัดเสียงลมและเสียงพัดลมรอบข้าง หากพูดเบาเกินไปหรืออยู่ห่างจากไมค์ของมือถือ/โน้ตบุ๊กเกินไปให้ขยับใกล้ไมค์ขึ้นอีกเล็กน้อย และตรวจสอบว่าคีย์ GEMINI_API_KEY ในระบบยังมีโควตาใช้งานได้ปกติ
                 </p>
               </div>
             </div>

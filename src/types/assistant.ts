@@ -5,6 +5,13 @@ export type SpokenLanguage = 'th' | 'en';
 
 export type AssistantCareMode = 'alzheimer_care' | 'smart_assistant';
 
+export type AiPersonalityPreset =
+  | 'warm_gentle'
+  | 'cheerful_humorous'
+  | 'calm_storyteller'
+  | 'energetic_coach'
+  | 'custom';
+
 export type RoutineCategory = 'medication' | 'meal' | 'hydration' | 'safety' | 'activity';
 
 export interface PatientProfile {
@@ -13,6 +20,9 @@ export interface PatientProfile {
   nickname: string;
   age: number | null;
   careMode: AssistantCareMode;
+  aiPersonalityPreset?: AiPersonalityPreset;
+  aiVoiceRoleLabel?: string;
+  aiPersonalityCustomPrompt?: string;
   homeLocationCue: string;
   cognitiveNotes: string;
   caregiverName: string;
@@ -85,21 +95,59 @@ export interface CaregiverAlert {
   acknowledgedAt?: number;
 }
 
+export type Esp32BoardModel = 'esp32-s3' | 'esp32-c6';
+
 export interface Esp32DeviceEntry {
   id: string;
   name: string;
+  boardModel?: Esp32BoardModel;
   tokenPrefix: string;
+  rawToken?: string;
   createdAt: string;
   lastSeenAt?: string;
   active: boolean;
   connected?: boolean;
 }
 
+export type SpeakerOutputTarget = 'both' | 'esp32_only' | 'browser_only';
+
+export interface HybridConnectedDevice {
+  deviceId: string;
+  deviceName: string;
+  boardModel?: Esp32BoardModel;
+  hasMic?: boolean;
+  conversationActive: boolean;
+}
+
+export interface HybridCompanionState {
+  esp32OnlineCount: number;
+  esp32MicOnlineCount?: number;
+  connectedDevices: HybridConnectedDevice[];
+  conversationActive: boolean;
+  webMicClientsCount: number;
+  lastButtonEventAt: number | null;
+  lastCueText: string | null;
+}
+
+export interface PublicProfileSummaryItem {
+  id: string;
+  label: string;
+  aiVoiceRoleLabel: string;
+  aiPersonalityPreset?: AiPersonalityPreset;
+  age?: number | null;
+}
+
 export interface CarePublicSummary {
   careMode: AssistantCareMode;
   patientLabel: string;
+  activeProfileId?: string;
+  activeAiRoleLabel?: string;
+  activePersonalityPreset?: AiPersonalityPreset;
+  publicProfiles?: PublicProfileSummaryItem[];
   activeAlertsCount: number;
   esp32OnlineCount: number;
+  esp32MicOnlineCount?: number;
+  esp32ConversationActive?: boolean;
   routinesTotal: number;
   routinesDoneToday: number;
   passcodeConfigured: boolean;
@@ -221,6 +269,98 @@ export interface FieldEvaluationSurvey {
   notes: string;
 }
 
+export interface StatisticalSummary {
+  count: number;
+  mean: number | null;
+  median: number | null;
+  mode: number | null;
+  modeFrequency: number;
+  min: number | null;
+  max: number | null;
+  stdDev: number | null;
+}
+
+export interface LapelAsrTrialLog {
+  id: string;
+  timestamp: number;
+  date: string;
+  distanceCm: number;
+  ambientNoiseDbRange: string;
+  source: 'inmp441_esp32' | 'web_mic';
+  referencePhrase: string;
+  recognizedTranscript: string;
+  wordRecognitionAccuracyPct: number;
+  matchedWords: number;
+  totalReferenceWords: number;
+}
+
+export interface QuantitativeProtocolTrial {
+  trialIndex: number;
+  phrasePrompt: string;
+  recognizedTranscript: string;
+  voiceTurnaroundMs: number | null;
+  voiceTurnaroundSource: 'recorded_turn' | 'live_gemini_probe' | 'unavailable';
+  speechAccuracyPct: number | null;
+  speechAccuracySource: 'lapel_log_15cm' | 'gemini_audio_asr_probe' | 'unavailable';
+  echoSelfTriggerCount: number;
+  echoGateSuppressedFrames: number;
+  sosDispatchMs: number;
+  aesGcmWriteMs: number;
+  aesGcmTagBytes: number;
+  aesGcmIvBytes: number;
+  notes?: string;
+}
+
+export interface QuantitativeProtocolSummaryStats {
+  voiceTurnaroundMs: StatisticalSummary;
+  speechRecognitionAccuracyPct: StatisticalSummary;
+  echoSelfTriggerCount: StatisticalSummary;
+  sosDispatchLatencyMs: StatisticalSummary;
+  aesGcmWriteLatencyMs: StatisticalSummary;
+}
+
+export interface QuantitativeProtocolRun {
+  id: string;
+  runAt: number;
+  language: SpokenLanguage;
+  totalTrials: number;
+  ambientNoiseDbRange: string;
+  lapelDistanceCm: number;
+  sosHoldDurationSec: number;
+  summaryStats: QuantitativeProtocolSummaryStats;
+  trials: QuantitativeProtocolTrial[];
+}
+
+export interface LiveProtocol35Telemetry {
+  vaultWriteCount: number;
+  recentAesGcmWriteLatenciesMs: number[];
+  sosDispatchCount: number;
+  recentSosDispatchLatenciesMs: number[];
+  echoGateSuppressionCount: number;
+  recentEchoSelfTriggerCounts: number[];
+}
+
+export interface RealSessionAuditEntry {
+  sessionId: string;
+  date: string;
+  startedAt: number;
+  endedAt?: number;
+  source: 'web' | 'esp32';
+  totalMessages: number;
+  userTurns: number;
+  assistantTurns: number;
+  measuredLatencyTurns: number;
+  avgLatencyMs: number | null;
+  socraticRatePct: number;
+  guidedGameRatePct: number;
+  routineReferenceRatePct: number;
+  guardrailCompliancePct: number;
+  avgUserChars: number;
+  avgAssistantChars: number;
+  alertCount: number;
+  violatedTopics: string[];
+}
+
 export type FactCheckVerdict =
   | 'verified_true'
   | 'misleading_or_partial'
@@ -253,7 +393,19 @@ export interface FactCheckRecord {
   redactedCount?: number;
 }
 
+export interface CareVaultProfileSummary {
+  id: string;
+  label: string;
+  age: number | null;
+  aiPersonalityPreset: AiPersonalityPreset;
+  aiVoiceRoleLabel: string;
+  sessionCount: number;
+  routineCount: number;
+}
+
 export interface CareVaultSnapshot {
+  activeProfileId?: string;
+  profiles?: CareVaultProfileSummary[];
   profile: PatientProfile;
   routines: DailyRoutineItem[];
   sessions: CareChatSession[];
@@ -265,6 +417,10 @@ export interface CareVaultSnapshot {
   complianceSuites: ComplianceSuiteRun[];
   fieldSurveys: FieldEvaluationSurvey[];
   factCheckHistory: FactCheckRecord[];
+  quantitativeProtocolRuns?: QuantitativeProtocolRun[];
+  lapelAsrTrials?: LapelAsrTrialLog[];
+  liveProtocol35Telemetry?: LiveProtocol35Telemetry;
+  realSessionAudits?: RealSessionAuditEntry[];
 }
 
 export type SessionStatus =

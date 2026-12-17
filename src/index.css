@@ -10,9 +10,27 @@
   body {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    overflow-x: clip;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
   }
+
+  button,
+  a {
+    touch-action: manipulation;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

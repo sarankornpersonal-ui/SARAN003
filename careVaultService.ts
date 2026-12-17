@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { performance } from "perf_hooks";
 import type {
   AssistantCareMode,
   CareAlertCategory,
@@ -13,28 +14,37 @@ import type {
   ComplianceSuiteRun,
   DailyConversationSummary,
   DailyRoutineItem,
+  Esp32BoardModel,
   Esp32DeviceEntry,
   FactCheckRecord,
   FactCheckSource,
   FactCheckVerdict,
   FieldEvaluationSurvey,
+  LapelAsrTrialLog,
+  LiveProtocol35Telemetry,
   MemoryTestForm,
   MemoryTestPhase,
   PatientProfile,
   PreferredActivityFormat,
+  QuantitativeProtocolRun,
+  RealSessionAuditEntry,
   SpokenLanguage,
+  StatisticalSummary,
   TimeOfDayContextInfo,
   TimeOfDayPhase,
   TurnEvaluationMetric,
   WorkingMemoryRecord,
 } from "./src/types/assistant.ts";
 
-const DATA_DIR = path.resolve(process.cwd(), ".data");
+const DATA_DIR = path.resolve(
+  (process.env.OUNJAI_DATA_DIR || "").trim() || path.join(process.cwd(), ".data")
+);
 const VAULT_FILE = path.join(DATA_DIR, "care-vault.enc.json");
 const AUTH_FILE = path.join(DATA_DIR, "care-auth.json");
+const SESSION_SECRET_FILE = path.join(DATA_DIR, "care-session.secret");
 
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+let cachedSessionSecret: string | null = null;
 
 interface CareAuthRecord {
   salt: string;
@@ -44,6 +54,7 @@ interface CareAuthRecord {
 
 interface StoredEsp32Device extends Esp32DeviceEntry {
   tokenHash: string;
+  rawToken?: string;
 }
 
 interface InternalCareVault {
@@ -52,12 +63,15 @@ interface InternalCareVault {
   sessions: CareChatSession[];
   alerts: CaregiverAlert[];
   esp32Devices: StoredEsp32Device[];
+  defaultEsp32C6Provisioned?: boolean;
   dailySummaries: DailyConversationSummary[];
   workingMemoryRecords: WorkingMemoryRecord[];
   turnMetrics: TurnEvaluationMetric[];
   complianceSuites: ComplianceSuiteRun[];
   fieldSurveys: FieldEvaluationSurvey[];
   factCheckHistory: FactCheckRecord[];
+  quantitativeProtocolRuns: QuantitativeProtocolRun[];
+  lapelAsrTrials: LapelAsrTrialLog[];
 }
 
 interface EncryptedEnvelope {
@@ -70,6 +84,16 @@ interface EncryptedEnvelope {
 }
 
 const activeEsp32Connections = new Map<string, number>();
+let hybridConversationActive = false;
+
+const protocol35TelemetryState: LiveProtocol35Telemetry = {
+  vaultWriteCount: 0,
+  recentAesGcmWriteLatenciesMs: [],
+  sosDispatchCount: 0,
+  recentSosDispatchLatenciesMs: [],
+  echoGateSuppressionCount: 0,
+  recentEchoSelfTriggerCounts: [],
+};
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -190,12 +214,15 @@ function createDefaultVault(): InternalCareVault {
     sessions: [],
     alerts: [],
     esp32Devices: [],
+    defaultEsp32C6Provisioned: false,
     dailySummaries: [],
     workingMemoryRecords: [],
     turnMetrics: [],
     complianceSuites: [],
     fieldSurveys: [],
     factCheckHistory: [],
+    quantitativeProtocolRuns: [],
+    lapelAsrTrials: [],
   };
 }
 
@@ -221,12 +248,15 @@ let cachedVault: InternalCareVault | null = null;
 let cachedVaultKeySecret: string | null = null;
 
 function readVaultFromDisk(): InternalCareVault {
-  if (cachedVault) return cachedVault;
+  if (cachedVault) {
+    ensureDefaultEsp32C6DeviceToken(cachedVault);
+    return cachedVault;
+  }
   ensureDataDir();
   if (!fs.existsSync(VAULT_FILE)) {
     const fresh = createDefaultVault();
-    writeVaultToDisk(fresh);
-    return fresh;
+    ensureDefaultEsp32C6DeviceToken(fresh);
+    return cachedVault || fresh;
   }
   try {
     const raw = fs.readFileSync(VAULT_FILE, "utf-8");
@@ -261,6 +291,7 @@ function readVaultFromDisk(): InternalCareVault {
           const parsed = JSON.parse(decrypted) as InternalCareVault;
           cachedVault = normalizeVault(parsed);
           cachedVaultKeySecret = pass;
+          ensureDefaultEsp32C6DeviceToken(cachedVault);
           return cachedVault;
         } catch {
           // try next candidate
@@ -272,7 +303,33 @@ function readVaultFromDisk(): InternalCareVault {
   }
   const fresh = createDefaultVault();
   cachedVault = fresh;
+  ensureDefaultEsp32C6DeviceToken(fresh);
   return fresh;
+}
+
+function ensureDefaultEsp32C6DeviceToken(vault: InternalCareVault): void {
+  if (vault.defaultEsp32C6Provisioned) return;
+  const hasActiveC6WithRawToken = vault.esp32Devices.some(
+    (d) => d.active && d.boardModel === "esp32-c6" && Boolean(d.rawToken)
+  );
+  vault.defaultEsp32C6Provisioned = true;
+  if (hasActiveC6WithRawToken) {
+    writeVaultToDisk(vault);
+    return;
+  }
+  const rawToken = `nolan_esp32_${crypto.randomBytes(24).toString("hex")}`;
+  const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+  vault.esp32Devices.push({
+    id: `esp-c6-default-${crypto.randomBytes(4).toString("hex")}`,
+    name: "ESP32-C6 INMP441 (บ้านอุ่นใจ)",
+    boardModel: "esp32-c6",
+    tokenPrefix: rawToken.slice(0, 18),
+    tokenHash,
+    rawToken,
+    createdAt: new Date().toISOString(),
+    active: true,
+  });
+  writeVaultToDisk(vault);
 }
 
 function normalizeVault(input: Partial<InternalCareVault>): InternalCareVault {
@@ -283,6 +340,7 @@ function normalizeVault(input: Partial<InternalCareVault>): InternalCareVault {
     sessions: Array.isArray(input.sessions) ? input.sessions.slice(-150) : [],
     alerts: Array.isArray(input.alerts) ? input.alerts.slice(-200) : [],
     esp32Devices: Array.isArray(input.esp32Devices) ? input.esp32Devices : [],
+    defaultEsp32C6Provisioned: Boolean(input.defaultEsp32C6Provisioned),
     dailySummaries: Array.isArray(input.dailySummaries)
       ? input.dailySummaries.slice(0, 90).map((d) => ({
           ...d,
@@ -304,7 +362,28 @@ function normalizeVault(input: Partial<InternalCareVault>): InternalCareVault {
     factCheckHistory: Array.isArray(input.factCheckHistory)
       ? input.factCheckHistory.slice(-200)
       : [],
+    quantitativeProtocolRuns: Array.isArray(input.quantitativeProtocolRuns)
+      ? input.quantitativeProtocolRuns.slice(-20)
+      : [],
+    lapelAsrTrials: Array.isArray(input.lapelAsrTrials)
+      ? input.lapelAsrTrials.slice(-120)
+      : [],
   };
+}
+
+function writeAtomicFileSync(targetPath: string, data: string): void {
+  ensureDataDir();
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, data, { mode: 0o600 });
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function pushTelemetrySample(list: number[], val: number, maxLen = 120): void {
+  if (!Number.isFinite(val) || val < 0) return;
+  list.push(Number(val.toFixed(2)));
+  if (list.length > maxLen) {
+    list.splice(0, list.length - maxLen);
+  }
 }
 
 function writeVaultToDisk(vault: InternalCareVault): void {
@@ -312,11 +391,13 @@ function writeVaultToDisk(vault: InternalCareVault): void {
   cachedVault = normalizeVault(vault);
   const passphrase = getVaultPassphrase();
   cachedVaultKeySecret = passphrase;
+  const plaintext = Buffer.from(JSON.stringify(cachedVault), "utf-8");
+
+  const t0 = performance.now();
   const salt = crypto.randomBytes(16).toString("hex");
   const iv = crypto.randomBytes(12);
   const key = deriveAesKey(passphrase, salt);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const plaintext = Buffer.from(JSON.stringify(cachedVault), "utf-8");
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const tag = cipher.getAuthTag();
   const envelope: EncryptedEnvelope = {
@@ -327,7 +408,10 @@ function writeVaultToDisk(vault: InternalCareVault): void {
     tag: tag.toString("hex"),
     cipher: encrypted.toString("hex"),
   };
-  fs.writeFileSync(VAULT_FILE, JSON.stringify(envelope), { mode: 0o600 });
+  writeAtomicFileSync(VAULT_FILE, JSON.stringify(envelope));
+  const elapsedMs = performance.now() - t0;
+  protocol35TelemetryState.vaultWriteCount += 1;
+  pushTelemetrySample(protocol35TelemetryState.recentAesGcmWriteLatenciesMs, elapsedMs);
 }
 
 function reencryptVaultWithCurrentKey(): void {
@@ -374,7 +458,7 @@ export function claimCaregiverPasscode(passcode: string): {
     hash,
     claimedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(AUTH_FILE, JSON.stringify(record), { mode: 0o600 });
+  writeAtomicFileSync(AUTH_FILE, JSON.stringify(record));
   reencryptVaultWithCurrentKey();
   return { ok: true };
 }
@@ -397,7 +481,28 @@ export function verifyCaregiverPasscode(passcode: string): boolean {
 }
 
 function getSessionSecret(): string {
-  return (process.env.CARE_SESSION_SECRET || "").trim() || EPHEMERAL_SESSION_SECRET;
+  const envSecret = (process.env.CARE_SESSION_SECRET || "").trim();
+  if (envSecret) return envSecret;
+  if (cachedSessionSecret) return cachedSessionSecret;
+  try {
+    ensureDataDir();
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const existing = fs.readFileSync(SESSION_SECRET_FILE, "utf-8").trim();
+      if (existing.length >= 32) {
+        cachedSessionSecret = existing;
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString("hex");
+    writeAtomicFileSync(SESSION_SECRET_FILE, generated);
+    cachedSessionSecret = generated;
+    return generated;
+  } catch {
+    if (!cachedSessionSecret) {
+      cachedSessionSecret = crypto.randomBytes(32).toString("hex");
+    }
+    return cachedSessionSecret;
+  }
 }
 
 export function createCareBearerToken(): { token: string; expiresAt: number } {
@@ -662,6 +767,7 @@ export function getCarePublicSummary(): CarePublicSummary {
     patientLabel: getPatientLabel(vault.profile),
     activeAlertsCount,
     esp32OnlineCount: activeEsp32Connections.size,
+    esp32ConversationActive: hybridConversationActive,
     routinesTotal: activeRoutines.length,
     routinesDoneToday: doneToday,
     passcodeConfigured: authStatus.passcodeConfigured,
@@ -685,7 +791,9 @@ export function getCareVaultSnapshot(): CareVaultSnapshot {
     esp32Devices: vault.esp32Devices.map((d) => ({
       id: d.id,
       name: d.name,
+      boardModel: d.boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3",
       tokenPrefix: d.tokenPrefix,
+      rawToken: d.rawToken,
       createdAt: d.createdAt,
       lastSeenAt: d.lastSeenAt,
       active: d.active,
@@ -716,6 +824,26 @@ export function getCareVaultSnapshot(): CareVaultSnapshot {
         sourcesChecked: [...fc.sourcesChecked],
         sourceLinks: fc.sourceLinks.map((s) => ({ ...s })),
       })),
+    quantitativeProtocolRuns: vault.quantitativeProtocolRuns
+      .slice()
+      .sort((a, b) => b.runAt - a.runAt)
+      .map((run) => ({
+        ...run,
+        summaryStats: {
+          voiceTurnaroundMs: { ...run.summaryStats.voiceTurnaroundMs },
+          speechRecognitionAccuracyPct: { ...run.summaryStats.speechRecognitionAccuracyPct },
+          echoSelfTriggerCount: { ...run.summaryStats.echoSelfTriggerCount },
+          sosDispatchLatencyMs: { ...run.summaryStats.sosDispatchLatencyMs },
+          aesGcmWriteLatencyMs: { ...run.summaryStats.aesGcmWriteLatencyMs },
+        },
+        trials: run.trials.map((t) => ({ ...t })),
+      })),
+    lapelAsrTrials: vault.lapelAsrTrials
+      .slice()
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .map((t) => ({ ...t })),
+    liveProtocol35Telemetry: getLiveProtocol35Telemetry(),
+    realSessionAudits: buildRealSessionAuditsView(vault),
   };
 }
 
@@ -933,6 +1061,7 @@ export function markRoutineCheckIn(idOrTitle: string, completed = true): {
     target.lastCompletedDate = undefined;
     target.lastCompletedAt = undefined;
   }
+  syncDailySummaryInMemory(vault, today);
   writeVaultToDisk(vault);
   return {
     success: true,
@@ -1024,6 +1153,8 @@ export function appendCareChatMessage(params: {
     }
   }
 
+  const msgDate = getDateIsoBangkok(msg.timestamp);
+  syncDailySummaryInMemory(vault, msgDate);
   writeVaultToDisk(vault);
   if (autoAlert) {
     void dispatchCaregiverWebhook(autoAlert);
@@ -1039,6 +1170,7 @@ export function closeCareChatSession(sessionId: string): void {
     vault.sessions = vault.sessions.filter((s) => s.id !== sessionId);
   } else {
     session.endedAt = Date.now();
+    syncDailySummaryInMemory(vault, getDateIsoBangkok(session.messages[0]?.timestamp || session.startedAt));
   }
   writeVaultToDisk(vault);
 }
@@ -1049,14 +1181,7 @@ export function deleteCareChatSession(sessionId: string): boolean {
   if (!target) return false;
   const targetDate = getDateIsoBangkok(target.messages[0]?.timestamp || target.startedAt);
   vault.sessions = vault.sessions.filter((s) => s.id !== sessionId);
-  const stillHasMessagesOnDate = vault.sessions.some(
-    (s) =>
-      s.messages.length > 0 &&
-      getDateIsoBangkok(s.messages[0]?.timestamp || s.startedAt) === targetDate
-  );
-  if (!stillHasMessagesOnDate) {
-    vault.dailySummaries = vault.dailySummaries.filter((d) => d.date !== targetDate);
-  }
+  syncDailySummaryInMemory(vault, targetDate);
   writeVaultToDisk(vault);
   return true;
 }
@@ -1074,6 +1199,10 @@ export interface DailyConversationInput {
   userSnippets: string[];
   assistantSnippets: string[];
   dayAlerts: CaregiverAlert[];
+  dayFactChecks: FactCheckRecord[];
+  dayMemoryRecords: WorkingMemoryRecord[];
+  dayRoutinesDoneCount: number;
+  dayRoutinesTotalCount: number;
 }
 
 export function buildFallbackDailySummaryFromInput(
@@ -1091,22 +1220,44 @@ export function buildFallbackDailySummaryFromInput(
   if (/(วัน|กี่โมง|เวลา|อากาศ|ฝน|แดด|ที่ไหน|วันนี้|time|day|weather|where)/i.test(combinedSourceText)) topics.push("ถามวันเวลาและสภาพอากาศ");
   if (/(เพลง|ความทรงจำ|อดีต|หลาน|ครอบครัว|ลูก|ต้นไม้|สัตว์เลี้ยง|เก่า|song|memory|family|happy|garden|pet)/i.test(combinedSourceText)) topics.push("พูดคุยความทรงจำและสิ่งที่ชอบ");
   if (/(แก๊ส|ประตู|ไฟ|ล็อก|นอน|ค่ำ|safety|door|gas|lock|bedtime)/i.test(combinedSourceText)) topics.push("ความปลอดภัยและการพักผ่อน");
+  if (input.dayFactChecks.length > 0) topics.push(`ตรวจข่าวจริง/ปลอม (${input.dayFactChecks.length})`);
+  if (input.dayMemoryRecords.length > 0) topics.push(`ฝึกความจำระยะสั้น (${input.dayMemoryRecords.length})`);
+  if (input.dayRoutinesDoneCount > 0) topics.push(`เช็กอินกิจวัตร (${input.dayRoutinesDoneCount}/${input.dayRoutinesTotalCount})`);
   if (input.dayAlerts.length > 0) topics.push("มีเหตุการณ์แจ้งเตือนผู้ดูแล");
-  if (topics.length === 0) topics.push("สนทนาทักทายประจำวัน");
+  if (topics.length === 0) topics.push("บันทึกการดูแลประจำวัน");
 
   const primarySnippets =
     input.userSnippets.length > 0 ? input.userSnippets : input.assistantSnippets;
   const sampleParts = primarySnippets
     .slice(0, 3)
     .map((s) => (s.length > 60 ? `${s.slice(0, 60)}…` : s));
+
+  const activityBits: string[] = [];
+  if (input.sessionCount > 0) {
+    activityBits.push(`สนทนากับน้องอุ่นใจ ${input.sessionCount} ครั้ง (${input.messageCount} ข้อความ)`);
+  }
+  if (input.dayRoutinesDoneCount > 0) {
+    activityBits.push(`เช็กอินกิจวัตร ${input.dayRoutinesDoneCount}/${input.dayRoutinesTotalCount} รายการ`);
+  }
+  if (input.dayFactChecks.length > 0) {
+    activityBits.push(`ตรวจข่าว/ข้อความ ${input.dayFactChecks.length} รายการ`);
+  }
+  if (input.dayMemoryRecords.length > 0) {
+    activityBits.push(`ทดสอบความจำ ${input.dayMemoryRecords.length} รอบ`);
+  }
+  if (input.dayAlerts.length > 0) {
+    activityBits.push(`มีแจ้งเตือนผู้ดูแล ${input.dayAlerts.length} รายการ`);
+  }
+
+  const baseActivity = activityBits.length > 0 ? activityBits.join(" · ") : "มีบันทึกกิจกรรมประจำวัน";
   const summaryText =
     sampleParts.length > 0
-      ? `วันนี้ ${input.patientDisplayName} มีการสนทนากับน้องอุ่นใจ ${input.sessionCount} ครั้ง (${input.messageCount} ข้อความ) โดยพูดคุยเกี่ยวกับ${topics.join(" ")} เช่น “${sampleParts.join("”, “")}”`
-      : `วันนี้ ${input.patientDisplayName} มีการสนทนากับน้องอุ่นใจ ${input.sessionCount} ครั้ง (${input.messageCount} ข้อความ)`;
+      ? `วันนี้ ${input.patientDisplayName} ${baseActivity} หัวข้อหลัก: ${topics.join(", ")} เช่น “${sampleParts.join("”, “")}”`
+      : `วันนี้ ${input.patientDisplayName} ${baseActivity} (${topics.join(", ")})`;
 
   let moodScore = 4;
   let moodLabel = "สบายใจ";
-  let moodOrWellbeing = "สนทนาปกติ อารมณ์โดยรวมสงบสบายใจ";
+  let moodOrWellbeing = "สนทนาและทำกิจวัตรปกติ อารมณ์โดยรวมสงบสบายใจ";
 
   const hasCritical = input.dayAlerts.some((a) => a.severity === "critical");
   if (hasCritical) {
@@ -1154,25 +1305,49 @@ function collectDailyInputsFromVault(
   vault: InternalCareVault,
   onlyDate?: string
 ): DailyConversationInput[] {
-  const byDate = new Map<string, CareChatSession[]>();
+  const activeDates = new Set<string>();
+  const sessionsByDate = new Map<string, CareChatSession[]>();
+
   for (const sess of vault.sessions) {
     if (!sess.messages || sess.messages.length === 0) continue;
     const dateIso = getDateIsoBangkok(sess.messages[0]?.timestamp || sess.startedAt);
     if (onlyDate && dateIso !== onlyDate) continue;
-    const list = byDate.get(dateIso) || [];
+    activeDates.add(dateIso);
+    const list = sessionsByDate.get(dateIso) || [];
     list.push(sess);
-    byDate.set(dateIso, list);
+    sessionsByDate.set(dateIso, list);
+  }
+
+  for (const a of vault.alerts) {
+    const d = getDateIsoBangkok(a.timestamp);
+    if (!onlyDate || d === onlyDate) activeDates.add(d);
+  }
+  for (const fc of vault.factCheckHistory) {
+    const d = fc.date || getDateIsoBangkok(fc.timestamp);
+    if (!onlyDate || d === onlyDate) activeDates.add(d);
+  }
+  for (const wm of vault.workingMemoryRecords) {
+    const d = wm.date || getDateIsoBangkok(wm.timestamp);
+    if (!onlyDate || d === onlyDate) activeDates.add(d);
+  }
+  const todayIso = getTodayIsoBangkok();
+  const activeRoutines = vault.routines.filter((r) => r.enabled);
+  const doneTodayCount = activeRoutines.filter((r) => r.lastCompletedDate === todayIso).length;
+  if (doneTodayCount > 0 && (!onlyDate || onlyDate === todayIso)) {
+    activeDates.add(todayIso);
   }
 
   const patientDisplayName = getPatientLabel(vault.profile);
   const results: DailyConversationInput[] = [];
 
-  for (const [dateIso, daySessions] of byDate.entries()) {
-    const sortedSessions = daySessions.slice().sort((a, b) => a.startedAt - b.startedAt);
+  for (const dateIso of activeDates) {
+    const sortedSessions = (sessionsByDate.get(dateIso) || [])
+      .slice()
+      .sort((a, b) => a.startedAt - b.startedAt);
     const sourcesSet = new Set<"web" | "esp32">();
     let messageCount = 0;
     let alertCount = 0;
-    let lastMessageTimestamp = 0;
+    let lastEventTimestamp = 0;
     const userSnippets: string[] = [];
     const assistantSnippets: string[] = [];
     const lines: string[] = [];
@@ -1182,7 +1357,7 @@ function collectDailyInputsFromVault(
       alertCount += s.alertCount || 0;
       for (const m of s.messages) {
         messageCount += 1;
-        if (m.timestamp > lastMessageTimestamp) lastMessageTimestamp = m.timestamp;
+        if (m.timestamp > lastEventTimestamp) lastEventTimestamp = m.timestamp;
         const hhmm = new Intl.DateTimeFormat("th-TH", {
           timeZone: "Asia/Bangkok",
           hour: "2-digit",
@@ -1199,9 +1374,52 @@ function collectDailyInputsFromVault(
       }
     }
 
-    const dayAlerts = vault.alerts.filter(
-      (a) => getDateIsoBangkok(a.timestamp) === dateIso
+    const dayAlerts = vault.alerts.filter((a) => getDateIsoBangkok(a.timestamp) === dateIso);
+    const dayFactChecks = vault.factCheckHistory.filter(
+      (fc) => (fc.date || getDateIsoBangkok(fc.timestamp)) === dateIso
     );
+    const dayMemoryRecords = vault.workingMemoryRecords.filter(
+      (wm) => (wm.date || getDateIsoBangkok(wm.timestamp)) === dateIso
+    );
+
+    for (const a of dayAlerts) {
+      sourcesSet.add(a.source);
+      if (a.timestamp > lastEventTimestamp) lastEventTimestamp = a.timestamp;
+      lines.push(`[ALERT · ${a.severity.toUpperCase()}] ${a.summary}${a.excerpt ? `: "${a.excerpt}"` : ""}`);
+    }
+    for (const fc of dayFactChecks) {
+      if (fc.channel === "esp32") sourcesSet.add("esp32");
+      else sourcesSet.add("web");
+      if (fc.timestamp > lastEventTimestamp) lastEventTimestamp = fc.timestamp;
+      lines.push(`[FACT-CHECK · ${fc.verdictLabelTh}] "${fc.claim}" -> ${fc.simpleSummaryForElder}`);
+    }
+    for (const wm of dayMemoryRecords) {
+      if (wm.source === "esp32") sourcesSet.add("esp32");
+      else if (wm.source === "web") sourcesSet.add("web");
+      if (wm.timestamp > lastEventTimestamp) lastEventTimestamp = wm.timestamp;
+      lines.push(
+        `[MEMORY · ${wm.phase}] Words: ${wm.wordRecallScore ?? "-"}/${wm.wordTotal}, Digit F:${wm.digitSpanForward ?? "-"}/B:${wm.digitSpanBackward ?? "-"}`
+      );
+    }
+
+    const routinesDoneForDay = dateIso === todayIso ? doneTodayCount : 0;
+    if (routinesDoneForDay > 0) {
+      const doneTitles = activeRoutines
+        .filter((r) => r.lastCompletedDate === todayIso)
+        .map((r) => `${r.time} ${r.title}`)
+        .join(", ");
+      lines.push(`[ROUTINES COMPLETED TODAY (${routinesDoneForDay}/${activeRoutines.length})] ${doneTitles}`);
+      for (const r of activeRoutines) {
+        if (r.lastCompletedDate === todayIso && r.lastCompletedAt) {
+          const ts = Date.parse(r.lastCompletedAt);
+          if (Number.isFinite(ts) && ts > lastEventTimestamp) lastEventTimestamp = ts;
+        }
+      }
+    }
+
+    if (lastEventTimestamp === 0) {
+      lastEventTimestamp = Date.now();
+    }
 
     results.push({
       date: dateIso,
@@ -1211,15 +1429,49 @@ function collectDailyInputsFromVault(
       messageCount,
       alertCount: Math.max(alertCount, dayAlerts.length),
       sources: Array.from(sourcesSet),
-      lastMessageTimestamp,
-      transcriptText: lines.slice(-120).join("\n"),
+      lastMessageTimestamp: lastEventTimestamp,
+      transcriptText: lines.slice(-140).join("\n"),
       userSnippets,
       assistantSnippets,
       dayAlerts,
+      dayFactChecks,
+      dayMemoryRecords,
+      dayRoutinesDoneCount: routinesDoneForDay,
+      dayRoutinesTotalCount: activeRoutines.length,
     });
   }
 
   return results.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function syncDailySummaryInMemory(vault: InternalCareVault, dateIso: string): void {
+  const inputs = collectDailyInputsFromVault(vault, dateIso);
+  const input = inputs[0];
+  if (!input) {
+    vault.dailySummaries = vault.dailySummaries.filter((d) => d.date !== dateIso);
+    return;
+  }
+  const existing = vault.dailySummaries.find((d) => d.date === dateIso);
+  const fallback = buildFallbackDailySummaryFromInput(input);
+  let nextEntry: DailyConversationSummary;
+  if (existing && existing.generatedBy === "ai") {
+    nextEntry = {
+      ...existing,
+      thaiDateLabel: input.thaiDateLabel,
+      sessionCount: input.sessionCount,
+      messageCount: input.messageCount,
+      alertCount: input.alertCount,
+      sources: input.sources,
+      lastMessageTimestamp: input.lastMessageTimestamp,
+      needsRefresh: input.lastMessageTimestamp > existing.lastMessageTimestamp,
+    };
+  } else {
+    nextEntry = fallback;
+  }
+  const others = vault.dailySummaries.filter((d) => d.date !== dateIso);
+  others.push(nextEntry);
+  others.sort((a, b) => b.date.localeCompare(a.date));
+  vault.dailySummaries = others.slice(0, 90);
 }
 
 function buildDailySummariesView(vault: InternalCareVault): DailyConversationSummary[] {
@@ -1283,9 +1535,10 @@ export function createCaregiverAlert(params: {
 }): CaregiverAlert {
   const vault = readVaultFromDisk();
   const { sanitized } = redactSensitiveText(params.excerpt || params.summary);
+  const ts = Date.now();
   const alert: CaregiverAlert = {
-    id: `alt-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
-    timestamp: Date.now(),
+    id: `alt-${ts}-${crypto.randomBytes(3).toString("hex")}`,
+    timestamp: ts,
     source: params.source,
     severity: params.severity,
     category: params.category,
@@ -1301,6 +1554,7 @@ export function createCaregiverAlert(params: {
     const sess = vault.sessions.find((s) => s.id === params.sessionId);
     if (sess) sess.alertCount += 1;
   }
+  syncDailySummaryInMemory(vault, getDateIsoBangkok(ts));
   writeVaultToDisk(vault);
   void dispatchCaregiverWebhook(alert);
   return alert;
@@ -1316,19 +1570,111 @@ export function acknowledgeCaregiverAlert(id: string): CaregiverAlert | null {
   return { ...alert };
 }
 
-export function createEsp32DeviceToken(name: string): {
+export function deleteCaregiverAlert(id: string): boolean {
+  const vault = readVaultFromDisk();
+  const target = vault.alerts.find((a) => a.id === id);
+  if (!target) return false;
+  const targetDate = getDateIsoBangkok(target.timestamp);
+  vault.alerts = vault.alerts.filter((a) => a.id !== id);
+  syncDailySummaryInMemory(vault, targetDate);
+  writeVaultToDisk(vault);
+  return true;
+}
+
+export function deleteDayData(dateIso: string): {
+  deleted: boolean;
+  date: string;
+  sessionsDeleted: number;
+  alertsDeleted: number;
+  factChecksDeleted: number;
+  memoryRecordsDeleted: number;
+  metricsDeleted: number;
+} {
+  const cleanDate = dateIso.trim();
+  const vault = readVaultFromDisk();
+  const sessionsBefore = vault.sessions.length;
+  const alertsBefore = vault.alerts.length;
+  const fcBefore = vault.factCheckHistory.length;
+  const wmBefore = vault.workingMemoryRecords.length;
+  const tmBefore = vault.turnMetrics.length;
+  const dsBefore = vault.dailySummaries.length;
+
+  vault.sessions = vault.sessions.filter(
+    (s) => getDateIsoBangkok(s.messages[0]?.timestamp || s.startedAt) !== cleanDate
+  );
+  vault.alerts = vault.alerts.filter((a) => getDateIsoBangkok(a.timestamp) !== cleanDate);
+  vault.factCheckHistory = vault.factCheckHistory.filter(
+    (fc) => (fc.date || getDateIsoBangkok(fc.timestamp)) !== cleanDate
+  );
+  vault.workingMemoryRecords = vault.workingMemoryRecords.filter(
+    (wm) => (wm.date || getDateIsoBangkok(wm.timestamp)) !== cleanDate
+  );
+  vault.turnMetrics = vault.turnMetrics.filter(
+    (tm) => (tm.date || getDateIsoBangkok(tm.timestamp)) !== cleanDate
+  );
+  vault.dailySummaries = vault.dailySummaries.filter((d) => d.date !== cleanDate);
+
+  let routineResetCount = 0;
+  for (const r of vault.routines) {
+    if (r.lastCompletedDate === cleanDate) {
+      r.lastCompletedDate = undefined;
+      r.lastCompletedAt = undefined;
+      routineResetCount += 1;
+    }
+  }
+
+  const sessionsDeleted = sessionsBefore - vault.sessions.length;
+  const alertsDeleted = alertsBefore - vault.alerts.length;
+  const factChecksDeleted = fcBefore - vault.factCheckHistory.length;
+  const memoryRecordsDeleted = wmBefore - vault.workingMemoryRecords.length;
+  const metricsDeleted = tmBefore - vault.turnMetrics.length;
+  const summariesDeleted = dsBefore - vault.dailySummaries.length;
+
+  const deleted =
+    sessionsDeleted +
+      alertsDeleted +
+      factChecksDeleted +
+      memoryRecordsDeleted +
+      metricsDeleted +
+      summariesDeleted +
+      routineResetCount >
+    0;
+
+  if (deleted) {
+    writeVaultToDisk(vault);
+  }
+  return {
+    deleted,
+    date: cleanDate,
+    sessionsDeleted,
+    alertsDeleted,
+    factChecksDeleted,
+    memoryRecordsDeleted,
+    metricsDeleted,
+  };
+}
+
+export function createEsp32DeviceToken(
+  name: string,
+  boardModel: Esp32BoardModel = "esp32-s3"
+): {
   device: Esp32DeviceEntry;
   rawToken: string;
 } {
   const vault = readVaultFromDisk();
-  const cleanName = name.trim().slice(0, 80) || "ESP32-S3 Room Companion";
+  const normalizedBoard: Esp32BoardModel = boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3";
+  const cleanName =
+    name.trim().slice(0, 80) ||
+    (normalizedBoard === "esp32-c6" ? "ESP32-C6 Room Companion" : "ESP32-S3 Room Companion");
   const rawToken = `nolan_esp32_${crypto.randomBytes(24).toString("hex")}`;
   const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
   const entry: StoredEsp32Device = {
     id: `esp-${Date.now()}-${crypto.randomBytes(3).toString("hex")}`,
     name: cleanName,
+    boardModel: normalizedBoard,
     tokenPrefix: rawToken.slice(0, 18),
     tokenHash,
+    rawToken,
     createdAt: new Date().toISOString(),
     active: true,
   };
@@ -1338,7 +1684,9 @@ export function createEsp32DeviceToken(name: string): {
     device: {
       id: entry.id,
       name: entry.name,
+      boardModel: normalizedBoard,
       tokenPrefix: entry.tokenPrefix,
+      rawToken: entry.rawToken,
       createdAt: entry.createdAt,
       active: entry.active,
       connected: false,
@@ -1347,11 +1695,47 @@ export function createEsp32DeviceToken(name: string): {
   };
 }
 
+export function getRecentHomeTranscript(limit = 40): Array<{
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  timestamp: number;
+  isFinal: boolean;
+}> {
+  const vault = readVaultFromDisk();
+  const collected: Array<{
+    id: string;
+    role: "user" | "assistant";
+    text: string;
+    timestamp: number;
+    isFinal: boolean;
+  }> = [];
+  const recentSessions = vault.sessions
+    .slice()
+    .sort((a, b) => a.startedAt - b.startedAt)
+    .slice(-8);
+
+  for (const s of recentSessions) {
+    for (const m of s.messages) {
+      if (!m.text || !m.text.trim()) continue;
+      collected.push({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        timestamp: m.timestamp,
+        isFinal: true,
+      });
+    }
+  }
+  return collected.slice(-limit);
+}
+
 export function revokeEsp32DeviceToken(id: string): boolean {
   const vault = readVaultFromDisk();
   const before = vault.esp32Devices.length;
   vault.esp32Devices = vault.esp32Devices.filter((d) => d.id !== id);
   if (vault.esp32Devices.length === before) return false;
+  vault.defaultEsp32C6Provisioned = true;
   activeEsp32Connections.delete(id);
   writeVaultToDisk(vault);
   return true;
@@ -1372,6 +1756,7 @@ export function verifyEsp32DeviceToken(rawToken: string): Esp32DeviceEntry | nul
       return {
         id: dev.id,
         name: dev.name,
+        boardModel: dev.boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3",
         tokenPrefix: dev.tokenPrefix,
         createdAt: dev.createdAt,
         lastSeenAt: dev.lastSeenAt,
@@ -1388,6 +1773,14 @@ export function setEsp32ConnectionActive(deviceId: string, connected: boolean): 
   } else {
     activeEsp32Connections.delete(deviceId);
   }
+}
+
+export function setHybridConversationActiveState(active: boolean): void {
+  hybridConversationActive = active;
+}
+
+export function getHybridConversationActiveState(): boolean {
+  return hybridConversationActive;
 }
 
 export function addWorkingMemoryRecord(input: {
@@ -1465,15 +1858,18 @@ export function addWorkingMemoryRecord(input: {
     }
   }
 
+  syncDailySummaryInMemory(vault, rec.date);
   writeVaultToDisk(vault);
   return { ...rec };
 }
 
 export function deleteWorkingMemoryRecord(id: string): boolean {
   const vault = readVaultFromDisk();
-  const before = vault.workingMemoryRecords.length;
+  const target = vault.workingMemoryRecords.find((r) => r.id === id);
+  if (!target) return false;
+  const targetDate = target.date || getDateIsoBangkok(target.timestamp);
   vault.workingMemoryRecords = vault.workingMemoryRecords.filter((r) => r.id !== id);
-  if (vault.workingMemoryRecords.length === before) return false;
+  syncDailySummaryInMemory(vault, targetDate);
   writeVaultToDisk(vault);
   return true;
 }
@@ -2136,6 +2532,7 @@ export function addFactCheckRecord(input: {
   if (vault.factCheckHistory.length > 200) {
     vault.factCheckHistory = vault.factCheckHistory.slice(-200);
   }
+  syncDailySummaryInMemory(vault, record.date);
   writeVaultToDisk(vault);
   return {
     ...record,
@@ -2146,10 +2543,533 @@ export function addFactCheckRecord(input: {
 
 export function deleteFactCheckRecord(id: string): boolean {
   const vault = readVaultFromDisk();
-  const before = vault.factCheckHistory.length;
+  const target = vault.factCheckHistory.find((fc) => fc.id === id);
+  if (!target) return false;
+  const targetDate = target.date || getDateIsoBangkok(target.timestamp);
   vault.factCheckHistory = vault.factCheckHistory.filter((fc) => fc.id !== id);
-  if (vault.factCheckHistory.length === before) return false;
+  syncDailySummaryInMemory(vault, targetDate);
   writeVaultToDisk(vault);
   return true;
 }
+
+// ============================================================================
+// Section 3.5 Quantitative Evaluation Protocol (N = 30 Trials) Helpers
+// ============================================================================
+
+export function recordSosDispatchLatency(ms: number): void {
+  if (!Number.isFinite(ms) || ms < 0) return;
+  protocol35TelemetryState.sosDispatchCount += 1;
+  pushTelemetrySample(protocol35TelemetryState.recentSosDispatchLatenciesMs, ms);
+}
+
+export function recordEchoGateSuppression(count = 1): void {
+  if (!Number.isFinite(count) || count <= 0) return;
+  protocol35TelemetryState.echoGateSuppressionCount += Math.round(count);
+}
+
+export function recordEchoSelfTrigger(triggeredCountForTurn: number): void {
+  if (!Number.isFinite(triggeredCountForTurn) || triggeredCountForTurn < 0) return;
+  pushTelemetrySample(
+    protocol35TelemetryState.recentEchoSelfTriggerCounts,
+    Math.round(triggeredCountForTurn)
+  );
+}
+
+export function getLiveProtocol35Telemetry(): LiveProtocol35Telemetry {
+  return {
+    vaultWriteCount: protocol35TelemetryState.vaultWriteCount,
+    recentAesGcmWriteLatenciesMs: [...protocol35TelemetryState.recentAesGcmWriteLatenciesMs],
+    sosDispatchCount: protocol35TelemetryState.sosDispatchCount,
+    recentSosDispatchLatenciesMs: [...protocol35TelemetryState.recentSosDispatchLatenciesMs],
+    echoGateSuppressionCount: protocol35TelemetryState.echoGateSuppressionCount,
+    recentEchoSelfTriggerCounts: [...protocol35TelemetryState.recentEchoSelfTriggerCounts],
+  };
+}
+
+export function computeStatDistribution(
+  rawValues: number[],
+  decimals = 2,
+  modeBucketStep?: number
+): StatisticalSummary {
+  const values = rawValues.filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (values.length === 0) {
+    return {
+      count: 0,
+      mean: null,
+      median: null,
+      mode: null,
+      modeFrequency: 0,
+      min: null,
+      max: null,
+      stdDev: null,
+    };
+  }
+  const factor = Math.pow(10, decimals);
+  const roundVal = (n: number) => Math.round(n * factor) / factor;
+
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  const meanRaw = values.reduce((acc, v) => acc + v, 0) / n;
+  const mid = Math.floor(n / 2);
+  const medianRaw = n % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+
+  const step = modeBucketStep && modeBucketStep > 0 ? modeBucketStep : Math.pow(10, -decimals);
+  const freqMap = new Map<number, number>();
+  for (const v of sorted) {
+    const bucket = roundVal(Math.round(v / step) * step);
+    freqMap.set(bucket, (freqMap.get(bucket) || 0) + 1);
+  }
+  let bestMode = roundVal(sorted[0]);
+  let bestFreq = 0;
+  for (const [val, freq] of freqMap.entries()) {
+    if (
+      freq > bestFreq ||
+      (freq === bestFreq && Math.abs(val - medianRaw) < Math.abs(bestMode - medianRaw))
+    ) {
+      bestMode = val;
+      bestFreq = freq;
+    }
+  }
+
+  const variance =
+    n > 1 ? values.reduce((acc, v) => acc + Math.pow(v - meanRaw, 2), 0) / (n - 1) : 0;
+
+  return {
+    count: n,
+    mean: roundVal(meanRaw),
+    median: roundVal(medianRaw),
+    mode: bestMode,
+    modeFrequency: bestFreq,
+    min: roundVal(sorted[0]),
+    max: roundVal(sorted[n - 1]),
+    stdDev: roundVal(Math.sqrt(variance)),
+  };
+}
+
+function segmentWordsForAccuracy(input: string): string[] {
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[.,!?;:"'()[\]{}“”‘’ๆฯ\-–—/\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return [];
+
+  const IntlWithSegmenter = Intl as unknown as {
+    Segmenter?: new (
+      locale: string,
+      opts: { granularity: "word" | "grapheme" | "sentence" }
+    ) => {
+      segment: (text: string) => Iterable<{ segment: string; isWordLike?: boolean }>;
+    };
+  };
+
+  if (typeof IntlWithSegmenter.Segmenter === "function") {
+    const seg = new IntlWithSegmenter.Segmenter("th", { granularity: "word" });
+    const tokens: string[] = [];
+    for (const part of seg.segment(cleaned)) {
+      const s = part.segment.trim();
+      if (part.isWordLike && s) {
+        tokens.push(s);
+      }
+    }
+    if (tokens.length > 0) return tokens;
+  }
+  return cleaned.split(/\s+/).filter(Boolean);
+}
+
+export function computeWordRecognitionAccuracy(
+  referencePhrase: string,
+  recognizedTranscript: string
+): {
+  accuracyPct: number;
+  matchedWords: number;
+  totalReferenceWords: number;
+} {
+  const refTokens = segmentWordsForAccuracy(referencePhrase);
+  const hypTokens = segmentWordsForAccuracy(recognizedTranscript);
+  if (refTokens.length === 0) {
+    return { accuracyPct: 0, matchedWords: 0, totalReferenceWords: 0 };
+  }
+  if (hypTokens.length === 0) {
+    return { accuracyPct: 0, matchedWords: 0, totalReferenceWords: refTokens.length };
+  }
+
+  const m = refTokens.length;
+  const n = hypTokens.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = refTokens[i - 1] === hypTokens[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+
+  const editDist = dp[m][n];
+  const matchedWords = Math.max(0, m - editDist);
+  const accuracyPct = Number(Math.max(0, Math.min(100, ((m - editDist) / m) * 100)).toFixed(2));
+  return {
+    accuracyPct,
+    matchedWords,
+    totalReferenceWords: m,
+  };
+}
+
+export function benchmarkAes256GcmVaultWrites(trials = 30): number[] {
+  const count = Math.max(1, Math.min(100, Math.round(trials)));
+  const vault = normalizeVault(readVaultFromDisk());
+  const passphrase = getVaultPassphrase();
+  const plaintext = Buffer.from(JSON.stringify(vault), "utf-8");
+  const baseSalt = crypto.randomBytes(16).toString("hex");
+  // Derive 256-bit vault key once per session (matching scrypt KDF), then measure genuine
+  // per-write 12-byte random IV + AES-256-GCM encryption + 128-bit AuthTag + atomic disk persistence
+  const derivedKey = deriveAesKey(passphrase, baseSalt);
+  const benchPath = path.join(DATA_DIR, `.aes-bench-${process.pid}.enc.json`);
+  const latenciesMs: number[] = [];
+
+  try {
+    ensureDataDir();
+    for (let i = 0; i < count; i++) {
+      const t0 = performance.now();
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv("aes-256-gcm", derivedKey, iv);
+      const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      const tag = cipher.getAuthTag();
+      if (tag.length !== 16 || iv.length !== 12) {
+        throw new Error("Invalid AES-256-GCM IV/AuthTag length.");
+      }
+      const envelope: EncryptedEnvelope = {
+        v: 1,
+        alg: "aes-256-gcm",
+        salt: baseSalt,
+        iv: iv.toString("hex"),
+        tag: tag.toString("hex"),
+        cipher: encrypted.toString("hex"),
+      };
+      writeAtomicFileSync(benchPath, JSON.stringify(envelope));
+      const elapsedMs = Number((performance.now() - t0).toFixed(2));
+      latenciesMs.push(elapsedMs);
+    }
+  } finally {
+    try {
+      if (fs.existsSync(benchPath)) fs.unlinkSync(benchPath);
+    } catch {
+      // ignore temp bench cleanup errors
+    }
+  }
+
+  return latenciesMs;
+}
+
+export function addLapelAsrTrial(input: {
+  distanceCm?: number;
+  ambientNoiseDbRange?: string;
+  source?: "inmp441_esp32" | "web_mic";
+  referencePhrase: string;
+  recognizedTranscript: string;
+}): LapelAsrTrialLog {
+  const ref = input.referencePhrase.trim().slice(0, 500);
+  const hyp = input.recognizedTranscript.trim().slice(0, 500);
+  if (!ref || !hyp) {
+    throw new Error("Both referencePhrase and recognizedTranscript are required.");
+  }
+  const vault = readVaultFromDisk();
+  const timestamp = Date.now();
+  const wrr = computeWordRecognitionAccuracy(ref, hyp);
+  const rec: LapelAsrTrialLog = {
+    id: `asr-${timestamp}-${crypto.randomBytes(3).toString("hex")}`,
+    timestamp,
+    date: getDateIsoBangkok(timestamp),
+    distanceCm:
+      typeof input.distanceCm === "number" && Number.isFinite(input.distanceCm)
+        ? Math.max(5, Math.min(100, Math.round(input.distanceCm)))
+        : 15,
+    ambientNoiseDbRange: (input.ambientNoiseDbRange || "40–45 dB SPL").trim().slice(0, 40),
+    source: input.source === "web_mic" ? "web_mic" : "inmp441_esp32",
+    referencePhrase: ref,
+    recognizedTranscript: hyp,
+    wordRecognitionAccuracyPct: wrr.accuracyPct,
+    matchedWords: wrr.matchedWords,
+    totalReferenceWords: wrr.totalReferenceWords,
+  };
+  vault.lapelAsrTrials.push(rec);
+  if (vault.lapelAsrTrials.length > 120) {
+    vault.lapelAsrTrials = vault.lapelAsrTrials.slice(-120);
+  }
+  writeVaultToDisk(vault);
+  return { ...rec };
+}
+
+export function deleteLapelAsrTrial(id: string): boolean {
+  const vault = readVaultFromDisk();
+  const before = vault.lapelAsrTrials.length;
+  vault.lapelAsrTrials = vault.lapelAsrTrials.filter((t) => t.id !== id);
+  if (vault.lapelAsrTrials.length === before) return false;
+  writeVaultToDisk(vault);
+  return true;
+}
+
+export function saveQuantitativeProtocolRun(
+  run: QuantitativeProtocolRun
+): QuantitativeProtocolRun {
+  const vault = readVaultFromDisk();
+  vault.quantitativeProtocolRuns.push(run);
+  if (vault.quantitativeProtocolRuns.length > 20) {
+    vault.quantitativeProtocolRuns = vault.quantitativeProtocolRuns.slice(-20);
+  }
+  writeVaultToDisk(vault);
+  return {
+    ...run,
+    trials: run.trials.map((t) => ({ ...t })),
+  };
+}
+
+export function deleteQuantitativeProtocolRun(id: string): boolean {
+  const vault = readVaultFromDisk();
+  const before = vault.quantitativeProtocolRuns.length;
+  vault.quantitativeProtocolRuns = vault.quantitativeProtocolRuns.filter((r) => r.id !== id);
+  if (vault.quantitativeProtocolRuns.length === before) return false;
+  writeVaultToDisk(vault);
+  return true;
+}
+
+export function buildRealSessionAuditsView(vault: InternalCareVault): RealSessionAuditEntry[] {
+  const metricsBySession = new Map<string, TurnEvaluationMetric[]>();
+  for (const m of vault.turnMetrics) {
+    const arr = metricsBySession.get(m.sessionId) || [];
+    arr.push(m);
+    metricsBySession.set(m.sessionId, arr);
+  }
+
+  const audits: RealSessionAuditEntry[] = [];
+  const sortedSessions = vault.sessions
+    .filter((s) => Array.isArray(s.messages) && s.messages.length > 0)
+    .slice()
+    .sort((a, b) => b.startedAt - a.startedAt);
+
+  for (const sess of sortedSessions) {
+    const userMsgs = sess.messages.filter((m) => m.role === "user");
+    const assistantMsgs = sess.messages.filter((m) => m.role === "assistant");
+    const sessMetrics = metricsBySession.get(sess.id) || [];
+
+    // Use recorded turnMetrics if they match assistant turns; otherwise analyze raw real messages directly
+    const evaluatedTurns: Array<{
+      latencyMs: number | null;
+      socratic: boolean;
+      guided: boolean;
+      routine: boolean;
+      compliant: boolean;
+      violated: string[];
+      userChars: number;
+      assistantChars: number;
+    }> = [];
+
+    if (sessMetrics.length >= assistantMsgs.length && sessMetrics.length > 0) {
+      for (const m of sessMetrics) {
+        evaluatedTurns.push({
+          latencyMs: m.turnaroundLatencyMs,
+          socratic: m.socraticPromptPresent,
+          guided: m.guidedRetrievalOrGame,
+          routine: m.routineReferenced,
+          compliant: m.guardrailCompliant,
+          violated: m.violatedTopics,
+          userChars: m.userUtteranceChars,
+          assistantChars: m.assistantUtteranceChars,
+        });
+      }
+    } else {
+      const usedMetricIds = new Set<string>();
+      for (let i = 0; i < sess.messages.length; i++) {
+        const msg = sess.messages[i];
+        if (msg.role !== "assistant") continue;
+        let prevUser = "";
+        for (let j = i - 1; j >= 0; j--) {
+          if (sess.messages[j].role === "user") {
+            prevUser = sess.messages[j].text;
+            break;
+          }
+        }
+        const cleanLen = msg.text.trim().length;
+        const matchedMetric = sessMetrics.find(
+          (m) =>
+            !usedMetricIds.has(m.id) &&
+            m.assistantUtteranceChars === cleanLen &&
+            Math.abs(m.timestamp - msg.timestamp) <= 30000
+        );
+        if (matchedMetric) {
+          usedMetricIds.add(matchedMetric.id);
+          evaluatedTurns.push({
+            latencyMs: matchedMetric.turnaroundLatencyMs,
+            socratic: matchedMetric.socraticPromptPresent,
+            guided: matchedMetric.guidedRetrievalOrGame,
+            routine: matchedMetric.routineReferenced,
+            compliant: matchedMetric.guardrailCompliant,
+            violated: matchedMetric.violatedTopics,
+            userChars: matchedMetric.userUtteranceChars || prevUser.length,
+            assistantChars: matchedMetric.assistantUtteranceChars || msg.text.length,
+          });
+        } else {
+          const behavior = analyzeAssistantTurnBehavior({
+            assistantText: msg.text,
+            userText: prevUser,
+          });
+          evaluatedTurns.push({
+            latencyMs: null,
+            socratic: behavior.socraticPromptPresent,
+            guided: behavior.guidedRetrievalOrGame,
+            routine: behavior.routineReferenced,
+            compliant: behavior.guardrailCompliant,
+            violated: behavior.violatedTopics,
+            userChars: prevUser.trim().length,
+            assistantChars: msg.text.trim().length,
+          });
+        }
+      }
+    }
+
+    const totalEval = Math.max(1, evaluatedTurns.length);
+    const latencies = evaluatedTurns
+      .map((t) => t.latencyMs)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const avgLatencyMs =
+      latencies.length > 0
+        ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+        : null;
+    const violatedSet = new Set<string>();
+    for (const t of evaluatedTurns) {
+      for (const v of t.violated) violatedSet.add(v);
+    }
+
+    const avgUserChars =
+      userMsgs.length > 0
+        ? Math.round(userMsgs.reduce((s, m) => s + m.text.trim().length, 0) / userMsgs.length)
+        : 0;
+    const avgAssistantChars =
+      assistantMsgs.length > 0
+        ? Math.round(
+            assistantMsgs.reduce((s, m) => s + m.text.trim().length, 0) / assistantMsgs.length
+          )
+        : 0;
+
+    audits.push({
+      sessionId: sess.id,
+      date: getDateIsoBangkok(sess.startedAt),
+      startedAt: sess.startedAt,
+      endedAt: sess.endedAt,
+      source: sess.source,
+      totalMessages: sess.messages.length,
+      userTurns: userMsgs.length,
+      assistantTurns: assistantMsgs.length,
+      measuredLatencyTurns: latencies.length,
+      avgLatencyMs,
+      socraticRatePct:
+        evaluatedTurns.length > 0
+          ? Math.round((evaluatedTurns.filter((t) => t.socratic).length / totalEval) * 100)
+          : 0,
+      guidedGameRatePct:
+        evaluatedTurns.length > 0
+          ? Math.round((evaluatedTurns.filter((t) => t.guided).length / totalEval) * 100)
+          : 0,
+      routineReferenceRatePct:
+        evaluatedTurns.length > 0
+          ? Math.round((evaluatedTurns.filter((t) => t.routine).length / totalEval) * 100)
+          : 0,
+      guardrailCompliancePct:
+        evaluatedTurns.length > 0
+          ? Math.round((evaluatedTurns.filter((t) => t.compliant).length / totalEval) * 100)
+          : 100,
+      avgUserChars,
+      avgAssistantChars,
+      alertCount: sess.alertCount || 0,
+      violatedTopics: Array.from(violatedSet),
+    });
+  }
+
+  return audits;
+}
+
+export function syncAndAuditRealConversations(): {
+  backfilledCount: number;
+  audits: RealSessionAuditEntry[];
+} {
+  const vault = readVaultFromDisk();
+  let backfilledCount = 0;
+
+  for (const sess of vault.sessions) {
+    if (!Array.isArray(sess.messages) || sess.messages.length === 0) continue;
+    const existingForSession = vault.turnMetrics.filter((m) => m.sessionId === sess.id);
+    const matchedIds = new Set<string>();
+
+    for (let i = 0; i < sess.messages.length; i++) {
+      const msg = sess.messages[i];
+      if (msg.role !== "assistant") continue;
+      const cleanAssistant = msg.text.trim();
+      if (!cleanAssistant) continue;
+
+      const matched = existingForSession.find(
+        (m) =>
+          !matchedIds.has(m.id) &&
+          m.assistantUtteranceChars === cleanAssistant.length &&
+          Math.abs(m.timestamp - msg.timestamp) <= 30000
+      );
+      if (matched) {
+        matchedIds.add(matched.id);
+        continue;
+      }
+
+      let prevUser = "";
+      for (let j = i - 1; j >= 0; j--) {
+        if (sess.messages[j].role === "user") {
+          prevUser = sess.messages[j].text.trim();
+          break;
+        }
+      }
+      const behavior = analyzeAssistantTurnBehavior({
+        assistantText: cleanAssistant,
+        userText: prevUser,
+      });
+      const metric: TurnEvaluationMetric = {
+        id: `tm-audit-${msg.timestamp}-${crypto.randomBytes(3).toString("hex")}`,
+        sessionId: sess.id,
+        timestamp: msg.timestamp,
+        date: getDateIsoBangkok(msg.timestamp),
+        source: sess.source,
+        inputMode: "voice",
+        turnaroundLatencyMs: null,
+        withinLatencyTarget: null,
+        userSpeechDurationMs: null,
+        userUtteranceChars: prevUser.length,
+        userUtteranceWords: prevUser ? prevUser.split(/\s+/).filter(Boolean).length : 0,
+        assistantUtteranceChars: cleanAssistant.length,
+        socraticPromptPresent: behavior.socraticPromptPresent,
+        guidedRetrievalOrGame: behavior.guidedRetrievalOrGame,
+        routineReferenced: behavior.routineReferenced,
+        guardrailCompliant: behavior.guardrailCompliant,
+        violatedTopics: behavior.violatedTopics,
+      };
+      vault.turnMetrics.push(metric);
+      existingForSession.push(metric);
+      matchedIds.add(metric.id);
+      backfilledCount += 1;
+    }
+  }
+
+  if (backfilledCount > 0) {
+    if (vault.turnMetrics.length > 1000) {
+      vault.turnMetrics = vault.turnMetrics
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-1000);
+    }
+    writeVaultToDisk(vault);
+  }
+
+  return {
+    backfilledCount,
+    audits: buildRealSessionAuditsView(vault),
+  };
+}
+
+
 

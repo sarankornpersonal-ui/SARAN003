@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
   HelpCircle,
@@ -17,13 +18,22 @@ import {
   ShieldAlert,
   ShieldCheck,
   Siren,
+  Sparkles,
   Trash2,
+  UserPlus,
+  Users,
 } from "lucide-react";
+import {
+  AllInOneDailySummaryPanel,
+  type OverviewTargetTab,
+} from "./AllInOneDailySummaryPanel";
 import { MoodTrendChart } from "./MoodTrendChart";
 import { ProjectEvaluationPanel } from "./ProjectEvaluationPanel";
 import { CognitiveSecurityArchitecturePanel } from "./CognitiveSecurityArchitecturePanel";
 import type {
+  AiPersonalityPreset,
   CareVaultSnapshot,
+  Esp32BoardModel,
   FactCheckVerdict,
   MemoryTestForm,
   MemoryTestPhase,
@@ -32,7 +42,67 @@ import type {
   SpokenLanguage,
 } from "../types/assistant";
 
-export type CareTabId = "profile" | "routines" | "logs" | "esp32" | "eval" | "architecture";
+export type CareTabId = "overview" | "profile" | "routines" | "logs" | "esp32" | "eval" | "architecture";
+
+const CARE_ROOM_TABS: Array<{ id: CareTabId; th: string; en: string }> = [
+  { id: "overview", th: "สรุปประจำวัน", en: "Daily Summary" },
+  { id: "routines", th: "กิจวัตร & ยา", en: "Routines & Meds" },
+  { id: "logs", th: "ประวัติคุย & อารมณ์", en: "History & Mood" },
+  { id: "profile", th: "ข้อมูลผู้สูงอายุ & บุคลิก AI", en: "Profile & AI Persona" },
+  { id: "esp32", th: "อุปกรณ์ ESP32-S3 / C6", en: "ESP32-S3 / C6" },
+  { id: "eval", th: "วัดผลโครงงาน", en: "Project Eval" },
+  { id: "architecture", th: "สถาปัตยกรรม", en: "Architecture" },
+];
+
+const AI_PERSONALITY_OPTIONS: Array<{
+  id: AiPersonalityPreset;
+  thTitle: string;
+  enTitle: string;
+  thDesc: string;
+  enDesc: string;
+  defaultRoleTh: string;
+}> = [
+  {
+    id: "warm_gentle",
+    thTitle: "อบอุ่น อ่อนโยน เหมือนลูกหลาน",
+    enTitle: "Warm & Gentle Family Care",
+    thDesc: "พูดช้า ชัด ใจเย็น ให้กำลังใจอ่อนโยน เหมาะกับผู้สูงอายุทั่วไปและผู้มีภาวะหลงลืม",
+    enDesc: "Slow, gentle, patient family companion for everyday elder & memory care.",
+    defaultRoleTh: "น้องอุ่นใจ",
+  },
+  {
+    id: "cheerful_humorous",
+    thTitle: "ร่าเริง อารมณ์ดี ชวนยิ้ม",
+    enTitle: "Cheerful & Lighthearted",
+    thDesc: "สดใส มีอารมณ์ขันเบาๆ ชวนเล่นเกมคำศัพท์ เล่าเรื่องสนุกไม่ให้เหงาช่วงกลางวัน",
+    enDesc: "Upbeat, warm humor, playful cognitive games to brighten daytime hours.",
+    defaultRoleTh: "น้องอารมณ์ดี",
+  },
+  {
+    id: "calm_storyteller",
+    thTitle: "สุขุม นุ่มนวล นักเล่าเรื่อง",
+    enTitle: "Calm Storyteller",
+    thDesc: "น้ำเสียงสงบ นุ่มลึก เหมาะชวนรำลึกความหลัง ประวัติศาสตร์ วัฒนธรรม หรือผ่อนคลายก่อนนอน",
+    enDesc: "Calm, reassuring pace ideal for reminiscence therapy and evening wind-down.",
+    defaultRoleTh: "คุณเล่าเรื่อง",
+  },
+  {
+    id: "energetic_coach",
+    thTitle: "กระฉับกระเฉง เพื่อนคู่คิดชวนขยับ",
+    enTitle: "Energetic Activity Coach",
+    thDesc: "กระตือรือร้น ชวนทำกิจวัตร ฝึกจำ ทบทวนข่าว และยืดเหยียดเบาๆ อย่างมีพลังบวก",
+    enDesc: "Upbeat, motivating coach encouraging daily routines, brain games, and gentle activity.",
+    defaultRoleTh: "โค้ชอุ่นใจ",
+  },
+  {
+    id: "custom",
+    thTitle: "กำหนดบุคลิกเอง (Custom)",
+    enTitle: "Custom Personality",
+    thDesc: "ใช้คำอธิบายบุคลิกภาพ วิธีเรียกชื่อ และสไตล์การพูดที่คุณออกแบบเองด้านล่างเป็นหลัก",
+    enDesc: "Follows your custom persona instructions and speaking style notes below.",
+    defaultRoleTh: "เพื่อนคู่ใจ",
+  },
+];
 
 interface CaregiverVaultPanelProps {
   activeTab: CareTabId;
@@ -46,6 +116,8 @@ interface CaregiverVaultPanelProps {
   onAuthFetch: (url: string, options?: RequestInit) => Promise<Response>;
   onRefreshVault: () => Promise<void>;
   onRefreshSummary: () => Promise<void>;
+  onSwitchProfile?: (profileId: string) => Promise<void> | void;
+  onSelectTab?: (tab: CareTabId) => void;
 }
 
 const CATEGORY_LABELS: Record<RoutineCategory, string> = {
@@ -129,116 +201,532 @@ function getTodayIsoBangkok(): string {
   }).format(new Date());
 }
 
-function buildEsp32ArduinoSnippet(host: string, sampleToken: string): string {
-  const cleanHost = host || "your-app-domain.run.app";
-  const tokenVal = sampleToken || "YOUR_DEVICE_TOKEN_FROM_OUNJAI_CARE";
-  return `#include <WiFi.h>
-#include <WebSocketsClient.h>
-#include <driver/i2s.h>
-#include <math.h>
+function buildEsp32ArduinoSnippet(
+  host: string,
+  sampleToken: string,
+  boardModel: Esp32BoardModel = "esp32-c6",
+  useSsl = true,
+  portNumber = 443
+): string {
+  const cleanHostOnly = (host || "your-app-domain.run.app").replace(/:\d+$/, "");
+  const tokenVal = sampleToken || "YOUR_DEVICE_TOKEN_FROM_MINDCLIP";
+  const isC6 = boardModel === "esp32-c6";
+  const lrcPin = isC6 ? 7 : 15;
+  const bclkPin = isC6 ? 6 : 18;
+  const dinPin = isC6 ? 8 : 21;
+  const btnPin = isC6 ? 9 : 0;
+  const micSckPin = isC6 ? 6 : 4;   // C6 แชร์ BCLK/SCK ร่วมกับลำโพง (GPIO 6), S3 แยกบัส I2S1 (GPIO 4)
+  const micWsPin = isC6 ? 7 : 5;    // C6 แชร์ LRC/WS ร่วมกับลำโพง (GPIO 7), S3 แยกบัส I2S1 (GPIO 5)
+  const micSdPin = isC6 ? 2 : 6;    // C6 ใช้ GPIO 2 (ไม่ชนขา strapping), S3 ใช้ GPIO 6
+  const boardTag = isC6 ? "esp32-c6" : "esp32-s3";
 
-// 1. ตั้งค่า Wi-Fi และเซิร์ฟเวอร์ อุ่นใจ Care (Gemini 3.8 Live Bridge)
+  return `#include <WiFi.h>
+#include <WebSocketsClient.h> // ติดตั้งผ่าน Library Manager: "WebSockets" โดย Markus Sattler (Links2004 v2.4.0+)
+#include <time.h>
+#include <math.h>
+#include <driver/gpio.h>
+
+// ใช้ ESP-IDF v5 Native I2S Standard Driver (Core 3.x+) เพื่อให้กำหนด 32-bit Mono Left + Short Timeout (ไม่ใช้ portMAX_DELAY)
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+  #include <driver/i2s_std.h>
+  #define USE_IDF5_I2S_STD 1
+#else
+  #include <driver/i2s.h>
+  #define USE_IDF5_I2S_STD 0
+#endif
+
+#define IS_ESP32_C6 ${isC6 ? 1 : 0}
+
+// ============================================================================
+// MindClip (บ้านอุ่นใจ Care) — Clip-On (${isC6 ? "ESP32-C6" : "ESP32-S3"} + MAX98357A + INMP441)
+// I2S Mode: 32-bit Mono Left, 16,000 Hz (ตรงกับผลทดสอบ Loopback บนชิป + ไม่บล็อก Wi-Fi)
+// - กดปุ่ม 1 ครั้ง -> พูด "เริ่มการสนทนา" / "หยุดสนทนา"
+// - กดปุ่มค้าง 3 วิ -> เปิดไซเรนฉุกเฉิน SOS ในเครื่อง + แจ้งเตือนผู้ดูแลทันที
+// ============================================================================
 const char* WIFI_SSID = "YOUR_WIFI_NAME";
 const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
-const char* OUNJAI_HOST = "${cleanHost}";
-const uint16_t OUNJAI_PORT = 443; // ใช้ 443 (wss) บน Cloud หรือ 3000 (ws) บน LAN
+const char* MINDCLIP_HOST = "${cleanHostOnly}";
+const uint16_t MINDCLIP_PORT = ${portNumber};
+const bool MINDCLIP_USE_SSL = ${useSsl ? "true" : "false"}; // true = wss:// (HTTPS), false = ws:// (LAN)
 const char* DEVICE_TOKEN = "${tokenVal}";
+const char* BOARD_MODEL = "${boardTag}";
 
-// 2. ขา I2S มาตรฐาน ใช้ได้ทั้ง ESP32 (30-pin) และ ESP32-S3 (หลีกเลี่ยงขา 16/17 และขา Flash 6-11)
-#define MIC_WS     4
-#define MIC_SCK    5
-#define MIC_SD     13
-#define SPK_LRC    15
-#define SPK_BCLK   18
-#define SPK_DIN    21
-#define ACTION_BTN 0  // ปุ่มอเนกประสงค์ (BOOT หรือต่อปุ่มกับ GND): กด 1 ครั้ง = เปิด/ปิดสนทนา, กดค้าง 3 วิ = ฉุกเฉิน + ไซเรน
+// ตารางขาต่อสาย (${isC6 ? "ESP32-C6 Full-Duplex บน I2S_NUM_0 แชร์ BCLK/LRC" : "ESP32-S3 แยก TX (I2S_NUM_0) และ RX (I2S_NUM_1)"})
+// - INMP441 (ไมค์): SCK -> GPIO ${micSckPin} | WS -> GPIO ${micWsPin} | SD -> GPIO ${micSdPin} | L/R -> GND (Left!) | VDD -> 3.3V
+// - MAX98357A (ลำโพง): LRC -> GPIO ${lrcPin} | BCLK -> GPIO ${bclkPin} | DIN -> GPIO ${dinPin} | SD -> 3.3V | GAIN -> ลอย (9dB) | VIN -> 5V
+#define SPK_LRC    ${lrcPin}
+#define SPK_BCLK   ${bclkPin}
+#define SPK_DIN    ${dinPin}
+#define MIC_SCK    ${micSckPin}
+#define MIC_WS     ${micWsPin}
+#define MIC_SD     ${micSdPin}
+#define ACTION_BTN ${btnPin}
+
+// ปรับเกนเสียงพูด + ป้องกันการแตก (Anti-Clipping)
+#define SPK_GAIN   1.25f
+#define MIC_GAIN   1.65f
+#define I2S_SAMPLE_RATE 16000
 
 WebSocketsClient webSocket;
-bool liveReady = false;
-bool conversationActive = false; // เริ่มโหมดรอคำสั่ง: กด 1 ครั้ง -> "เริ่มการสนทนา", กดซ้ำ -> "หยุดสนทนา"
-int16_t micBuffer[512];          // 32ms @ 16kHz PCM16
-int16_t sirenBuffer[512];        // บัฟเฟอร์สร้างเสียงไซเรนออก I2S
 
-// ตัวแปรจับเวลาปุ่มกด (แยกกดสั้น 1 ครั้ง vs กดค้าง 3 วินาทีแบบ Non-blocking)
+#if USE_IDF5_I2S_STD
+i2s_chan_handle_t tx_handle = NULL;
+i2s_chan_handle_t rx_handle = NULL;
+#endif
+
+bool liveReady = false;
+bool conversationActive = false;
+bool serverMicMuted = false;
+unsigned long micEchoHoldUntil = 0;
+
+// Speaker Non-Blocking Ring Buffer (16,384 samples = ~1.02s @ 16kHz) ป้องกัน I2S write บล็อก Wi-Fi/WebSocket
+#define SPK_RING_CAP 16384
+int16_t spkRing[SPK_RING_CAP];
+size_t spkReadPos = 0;
+size_t spkWritePos = 0;
+size_t spkCount = 0;
+int32_t tx32Chunk[256];
+int16_t sirenBuffer[256];
+
+// INMP441 Mic Capture + Wi-Fi Jitter Ring Buffer (512 samples/chunk = 1024 bytes = 32ms)
+#define MIC_READ_SAMPLES  512
+#define TX_CHUNK_SAMPLES  512
+#define MIC_RING_CAP      4096
+
+int32_t rxRawBuf[MIC_READ_SAMPLES];
+int16_t micRing[MIC_RING_CAP];
+size_t micReadPos = 0;
+size_t micWritePos = 0;
+size_t micCount = 0;
+int16_t txMicChunk[TX_CHUNK_SAMPLES];
+
+// DC-Blocker High-Pass Filter (~100Hz) ตัดไฟตรง/ลมกระแทกจากไมค์ INMP441
+float hpPrevIn = 0.0f;
+float hpPrevOut = 0.0f;
+double telemSumSq = 0.0;
+int32_t telemPeak = 0;
+size_t telemSamples = 0;
+unsigned long lastTelemAt = 0;
+
+// ปุ่มกด + ไซเรนฉุกเฉิน (ป้องกันสัญญาณรบกวน/ขาลอย/ค้างตอนบูต ทำให้ไซเรนไม่ดังเองโดยไม่ตั้งใจ)
+#define ENABLE_HARDWARE_SOS_SIREN 1
 bool btnLastRaw = HIGH;
 bool btnStableState = HIGH;
+bool btnWaitingCleanHigh = true;
+unsigned long btnBootGuardUntil = 0;
+unsigned long btnHighStreakAt = 0;
 unsigned long btnLastDebounceAt = 0;
 unsigned long btnPressedAt = 0;
 bool sosTriggeredDuringHold = false;
-const unsigned long BTN_DEBOUNCE_MS = 45;
+const unsigned long BTN_DEBOUNCE_MS = 60;
 const unsigned long SOS_HOLD_MS = 3000;
 
-// ตัวแปรเสียงไซเรนฉุกเฉินผ่าน MAX98357A
 unsigned long sirenActiveUntil = 0;
+unsigned long lastPingAt = 0;
+unsigned long totalRxAudioBytes = 0;
 float sirenCarrierPhase = 0.0f;
 float sirenLfoPhase = 0.0f;
 
+static inline int16_t clampInt16(int32_t v) {
+  if (v > 32767) return 32767;
+  if (v < -32767) return -32767;
+  return (int16_t)v;
+}
+
+static inline int16_t applySpeakerGain(int16_t sample) {
+  float scaled = (float)sample * SPK_GAIN;
+  // Soft limiter กันเสียงแตกเมื่อเกนสูง
+  if (scaled > 30000.0f) scaled = 30000.0f + (scaled - 30000.0f) * 0.25f;
+  else if (scaled < -30000.0f) scaled = -30000.0f + (scaled + 30000.0f) * 0.25f;
+  return clampInt16((int32_t)scaled);
+}
+
+static inline int16_t convertInmp441Sample(int32_t raw32) {
+  // INMP441 ส่ง 24-bit signed MSB-aligned ในกรอบ 32-bit -> shift ขวา 15 บิต + High-pass + MIC_GAIN
+  float s = (float)(raw32 >> 15);
+  float hp = s - hpPrevIn + 0.995f * hpPrevOut;
+  hpPrevIn = s;
+  hpPrevOut = hp;
+  float amplified = hp * MIC_GAIN;
+  // Soft knee + clamp ป้องกัน clipping เวลาพูดใกล้คลิปหนีบ
+  if (amplified > 28000.0f) amplified = 28000.0f + (amplified - 28000.0f) * 0.25f;
+  else if (amplified < -28000.0f) amplified = -28000.0f + (amplified + 28000.0f) * 0.25f;
+  return clampInt16((int32_t)amplified);
+}
+
+void resetMicBuffers() {
+  micReadPos = 0;
+  micWritePos = 0;
+  micCount = 0;
+}
+
+void pushMicSample(int16_t s) {
+  micRing[micWritePos] = s;
+  micWritePos = (micWritePos + 1) % MIC_RING_CAP;
+  if (micCount < MIC_RING_CAP) {
+    micCount++;
+  } else {
+    micReadPos = (micReadPos + 1) % MIC_RING_CAP;
+  }
+}
+
+void pushSpeakerPcm16(const uint8_t* data, size_t bytes) {
+  if (!data || bytes < 2) return;
+  const int16_t* samples = (const int16_t*)data;
+  size_t count = bytes / 2;
+  for (size_t i = 0; i < count; i++) {
+    spkRing[spkWritePos] = samples[i];
+    spkWritePos = (spkWritePos + 1) % SPK_RING_CAP;
+    if (spkCount < SPK_RING_CAP) {
+      spkCount++;
+    } else {
+      spkReadPos = (spkReadPos + 1) % SPK_RING_CAP;
+    }
+  }
+}
+
+size_t writeBatch32ToTxShortTimeout(const int16_t* mono, size_t count, uint32_t timeoutMs) {
+  if (!mono || count == 0) return 0;
+  if (count > 256) count = 256;
+  for (size_t i = 0; i < count; i++) {
+    tx32Chunk[i] = ((int32_t)applySpeakerGain(mono[i])) << 16;
+  }
+  size_t bytesWritten = 0;
+#if USE_IDF5_I2S_STD
+  if (!tx_handle) return 0;
+  i2s_channel_write(tx_handle, tx32Chunk, count * sizeof(int32_t), &bytesWritten, pdMS_TO_TICKS(timeoutMs));
+#else
+  i2s_write(I2S_NUM_0, tx32Chunk, count * sizeof(int32_t), &bytesWritten, pdMS_TO_TICKS(timeoutMs));
+#endif
+  return bytesWritten / sizeof(int32_t);
+}
+
+void drainSpeakerRingToI2S() {
+  int maxPasses = 3; // เขียนครั้งละไม่เกิน ~48ms แล้วคืน CPU ให้ Wi-Fi ทันที
+  while (spkCount > 0 && maxPasses-- > 0) {
+    size_t batch = spkCount;
+    if (batch > 256) batch = 256;
+    int16_t linear[256];
+    for (size_t i = 0; i < batch; i++) {
+      linear[i] = spkRing[(spkReadPos + i) % SPK_RING_CAP];
+    }
+    size_t consumed = writeBatch32ToTxShortTimeout(linear, batch, 8); // Timeout สั้น 8ms (ไม่ใช้ portMAX_DELAY!)
+    if (consumed == 0) break; // DMA เต็มชั่วคราว -> ปล่อยให้ loop() รอบถัดไปทำงานต่อทันที
+    spkReadPos = (spkReadPos + consumed) % SPK_RING_CAP;
+    spkCount -= consumed;
+  }
+}
+
+void flushSpeakerBuffer() {
+  spkReadPos = 0;
+  spkWritePos = 0;
+  spkCount = 0;
+  int16_t zeros[128] = {0};
+  writeBatch32ToTxShortTimeout(zeros, 128, 12);
+#if !USE_IDF5_I2S_STD
+  i2s_zero_dma_buffer(I2S_NUM_0);
+#endif
+}
+
+void playBootChime() {
+  const float sr = (float)I2S_SAMPLE_RATE;
+  const float freqs[2] = { 523.25f, 659.25f };
+  for (int n = 0; n < 2; n++) {
+    float phase = 0.0f;
+    int totalSamples = (n == 0) ? 1400 : 1800;
+    int16_t monoBuf[256];
+    int offset = 0;
+    while (offset < totalSamples) {
+      int batch = totalSamples - offset;
+      if (batch > 256) batch = 256;
+      for (int i = 0; i < batch; i++) {
+        float env = 1.0f;
+        int pos = offset + i;
+        if (pos < 160) env = (float)pos / 160.0f;
+        else if (pos > totalSamples - 240) env = (float)(totalSamples - pos) / 240.0f;
+        phase += (2.0f * (float)M_PI * freqs[n]) / sr;
+        if (phase > 2.0f * (float)M_PI) phase -= 2.0f * (float)M_PI;
+        monoBuf[i] = (int16_t)(sinf(phase) * 8500.0f * env);
+      }
+      size_t sent = 0;
+      while (sent < (size_t)batch) {
+        size_t w = writeBatch32ToTxShortTimeout(monoBuf + sent, (size_t)batch - sent, 20);
+        if (w == 0) delay(2);
+        else sent += w;
+      }
+      offset += batch;
+    }
+  }
+  flushSpeakerBuffer();
+  micEchoHoldUntil = millis() + 450;
+}
+
 void writeHardwareSirenChunk() {
-  const float sampleRate = 16000.0f;
-  for (int i = 0; i < 512; i++) {
-    sirenLfoPhase += (2.0f * (float)M_PI * 2.4f) / sampleRate;
+  const float sr = (float)I2S_SAMPLE_RATE;
+  for (int i = 0; i < 256; i++) {
+    sirenLfoPhase += (2.0f * (float)M_PI * 2.4f) / sr;
     if (sirenLfoPhase > 2.0f * (float)M_PI) sirenLfoPhase -= 2.0f * (float)M_PI;
     float lfo = 0.5f - 0.5f * cosf(sirenLfoPhase);
-    float freq = 740.0f + lfo * 640.0f; // กวาดความถี่ 740Hz <-> 1380Hz
-    sirenCarrierPhase += (2.0f * (float)M_PI * freq) / sampleRate;
+    float freq = 740.0f + lfo * 640.0f;
+    sirenCarrierPhase += (2.0f * (float)M_PI * freq) / sr;
     if (sirenCarrierPhase > 2.0f * (float)M_PI) sirenCarrierPhase -= 2.0f * (float)M_PI;
     sirenBuffer[i] = (int16_t)(sinf(sirenCarrierPhase) * 20000.0f);
   }
-  size_t written = 0;
-  i2s_write(I2S_NUM_1, sirenBuffer, sizeof(sirenBuffer), &written, portMAX_DELAY);
+  writeBatch32ToTxShortTimeout(sirenBuffer, 256, 15);
 }
 
-void setupI2SMic() {
-  i2s_config_t cfg = {
-    .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
-    .sample_rate = 16000,
-    .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-    .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-    .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-    .dma_buf_count = 4,
-    .dma_buf_len = 512
-  };
-  i2s_pin_config_t pins = { .bck_io_num = MIC_SCK, .ws_io_num = MIC_WS, .data_out_num = -1, .data_in_num = MIC_SD };
-  i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
-  i2s_set_pin(I2S_NUM_0, &pins);
-}
+void setupI2SAudio() {
+#if USE_IDF5_I2S_STD
+  #if IS_ESP32_C6
+  // ESP32-C6 Full-Duplex บน I2S_NUM_0 (แชร์ BCLK=6, WS=7) แบบ 32-bit Mono Left 16kHz ตรงกับ Loopback ที่เสถียร
+  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  chan_cfg.dma_desc_num = 8;
+  chan_cfg.dma_frame_num = 512;
+  chan_cfg.auto_clear = true;
+  if (i2s_new_channel(&chan_cfg, &tx_handle, &rx_handle) != ESP_OK) {
+    Serial.println("[MindClip] ESP32-C6 I2S full-duplex alloc failed!");
+    return;
+  }
 
-void setupI2SSpeaker() {
-  i2s_config_t cfg = {
+  i2s_std_config_t std_cfg = {};
+  std_cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(I2S_SAMPLE_RATE);
+  std_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO);
+  std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+  std_cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  std_cfg.gpio_cfg.bclk = (gpio_num_t)SPK_BCLK;
+  std_cfg.gpio_cfg.ws   = (gpio_num_t)SPK_LRC;
+  std_cfg.gpio_cfg.dout = (gpio_num_t)SPK_DIN;
+  std_cfg.gpio_cfg.din  = (gpio_num_t)MIC_SD;
+  std_cfg.gpio_cfg.invert_flags.mclk_inv = false;
+  std_cfg.gpio_cfg.invert_flags.bclk_inv = false;
+  std_cfg.gpio_cfg.invert_flags.ws_inv   = false;
+
+  if (i2s_channel_init_std_mode(tx_handle, &std_cfg) != ESP_OK ||
+      i2s_channel_init_std_mode(rx_handle, &std_cfg) != ESP_OK) {
+    Serial.println("[MindClip] ESP32-C6 I2S std mode init failed!");
+    return;
+  }
+  i2s_channel_enable(tx_handle);
+  i2s_channel_enable(rx_handle);
+  Serial.println("[MindClip] ESP32-C6 Full-Duplex 32-bit Mono Left 16kHz Ready!");
+  #else
+  // ESP32-S3 แยกบัส I2S_NUM_0 (TX ลำโพง) และ I2S_NUM_1 (RX ไมค์ INMP441)
+  i2s_chan_config_t tx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  tx_chan_cfg.dma_desc_num = 8;
+  tx_chan_cfg.dma_frame_num = 512;
+  tx_chan_cfg.auto_clear = true;
+  if (i2s_new_channel(&tx_chan_cfg, &tx_handle, NULL) == ESP_OK) {
+    i2s_std_config_t tx_cfg = {};
+    tx_cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(I2S_SAMPLE_RATE);
+    tx_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO);
+    tx_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+    tx_cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+    tx_cfg.gpio_cfg.bclk = (gpio_num_t)SPK_BCLK;
+    tx_cfg.gpio_cfg.ws   = (gpio_num_t)SPK_LRC;
+    tx_cfg.gpio_cfg.dout = (gpio_num_t)SPK_DIN;
+    tx_cfg.gpio_cfg.din  = I2S_GPIO_UNUSED;
+    i2s_channel_init_std_mode(tx_handle, &tx_cfg);
+    i2s_channel_enable(tx_handle);
+  }
+
+  i2s_chan_config_t rx_chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
+  rx_chan_cfg.dma_desc_num = 8;
+  rx_chan_cfg.dma_frame_num = 512;
+  if (i2s_new_channel(&rx_chan_cfg, NULL, &rx_handle) == ESP_OK) {
+    i2s_std_config_t rx_cfg = {};
+    rx_cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(I2S_SAMPLE_RATE);
+    rx_cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO);
+    rx_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+    rx_cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+    rx_cfg.gpio_cfg.bclk = (gpio_num_t)MIC_SCK;
+    rx_cfg.gpio_cfg.ws   = (gpio_num_t)MIC_WS;
+    rx_cfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
+    rx_cfg.gpio_cfg.din  = (gpio_num_t)MIC_SD;
+    i2s_channel_init_std_mode(rx_handle, &rx_cfg);
+    i2s_channel_enable(rx_handle);
+  }
+  Serial.println("[MindClip] ESP32-S3 Dual-Bus 32-bit Mono Left 16kHz Ready!");
+  #endif
+#else
+  // Arduino-ESP32 Core 2.x (เฉพาะ ESP32-S3)
+  i2s_config_t spkCfg = {
     .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
-    .sample_rate = 16000,
-    .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
+    .sample_rate = I2S_SAMPLE_RATE,
+    .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
     .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
     .communication_format = I2S_COMM_FORMAT_STAND_I2S,
     .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-    .dma_buf_count = 6,
-    .dma_buf_len = 512
+    .dma_buf_count = 8,
+    .dma_buf_len = 512,
+    .use_apll = false,
+    .tx_desc_auto_clear = true
   };
-  i2s_pin_config_t pins = { .bck_io_num = SPK_BCLK, .ws_io_num = SPK_LRC, .data_out_num = SPK_DIN, .data_in_num = -1 };
-  i2s_driver_install(I2S_NUM_1, &cfg, 0, NULL);
-  i2s_set_pin(I2S_NUM_1, &pins);
+  i2s_pin_config_t spkPins = {
+    .bck_io_num = SPK_BCLK, .ws_io_num = SPK_LRC, .data_out_num = SPK_DIN, .data_in_num = -1
+  };
+  i2s_driver_install(I2S_NUM_0, &spkCfg, 0, NULL);
+  i2s_set_pin(I2S_NUM_0, &spkPins);
+  i2s_zero_dma_buffer(I2S_NUM_0);
+
+  i2s_config_t micCfg = {
+    .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
+    .sample_rate = I2S_SAMPLE_RATE,
+    .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
+    .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+    .communication_format = I2S_COMM_FORMAT_STAND_I2S,
+    .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
+    .dma_buf_count = 8,
+    .dma_buf_len = 512,
+    .use_apll = false
+  };
+  i2s_pin_config_t micPins = {
+    .bck_io_num = MIC_SCK, .ws_io_num = MIC_WS, .data_out_num = -1, .data_in_num = MIC_SD
+  };
+  i2s_driver_install(I2S_NUM_1, &micCfg, 0, NULL);
+  i2s_set_pin(I2S_NUM_1, &micPins);
+  Serial.println("[MindClip] ESP32-S3 Core 2.x Ready!");
+#endif
+  playBootChime();
+}
+
+void processInmp441Capture() {
+  unsigned long now = millis();
+  bool echoLocked = !liveReady || !conversationActive || serverMicMuted || (spkCount > 0) || (now < micEchoHoldUntil) || (now < sirenActiveUntil);
+  int maxPasses = echoLocked ? 6 : 2;
+
+  while (maxPasses-- > 0) {
+    size_t bytesRead = 0;
+#if USE_IDF5_I2S_STD
+    if (!rx_handle) break;
+    esp_err_t err = i2s_channel_read(rx_handle, rxRawBuf, sizeof(rxRawBuf), &bytesRead, pdMS_TO_TICKS(echoLocked ? 2 : 5));
+    if (err != ESP_OK && bytesRead == 0) break;
+#else
+    i2s_read(I2S_NUM_1, rxRawBuf, sizeof(rxRawBuf), &bytesRead, pdMS_TO_TICKS(echoLocked ? 2 : 5));
+#endif
+    size_t samplesRead = bytesRead / sizeof(int32_t);
+    if (samplesRead == 0) break;
+
+    if (!echoLocked) {
+      for (size_t i = 0; i < samplesRead; i++) {
+        int16_t pcm16 = convertInmp441Sample(rxRawBuf[i]);
+        pushMicSample(pcm16);
+        int32_t absV = pcm16 < 0 ? -pcm16 : pcm16;
+        if (absV > telemPeak) telemPeak = absV;
+        telemSumSq += (double)pcm16 * (double)pcm16;
+        telemSamples++;
+      }
+      if (now - lastTelemAt >= 2500 && telemSamples > 0) {
+        lastTelemAt = now;
+        float rms = sqrtf((float)(telemSumSq / (double)telemSamples));
+        Serial.printf("[MindClip] INMP441 TX rms=%.0f peak=%ld ring=%u\\n", rms, (long)telemPeak, (unsigned)micCount);
+        telemSumSq = 0.0;
+        telemPeak = 0;
+        telemSamples = 0;
+      }
+    }
+  }
+
+  if (echoLocked) {
+    // ระบาย RX DMA ทิ้งต่อเนื่องตลอดช่วง AI พูด / หยุดคุย เพื่อไม่ให้เสียงสะท้อนหลุดขึ้นเซิร์ฟเวอร์
+    resetMicBuffers();
+    return;
+  }
+}
+
+void drainJitterRingOverWifi() {
+  unsigned long now = millis();
+  if (!liveReady || !conversationActive || serverMicMuted || (spkCount > 0) || (now < micEchoHoldUntil) || (now < sirenActiveUntil)) {
+    return;
+  }
+  int maxPerLoop = 2; // ส่งทีละ 512 samples (1,024 bytes = 32ms) ไม่เกิน 2 ก้อนต่อรอบ loop()
+  while (micCount >= TX_CHUNK_SAMPLES && maxPerLoop-- > 0) {
+    for (size_t i = 0; i < TX_CHUNK_SAMPLES; i++) {
+      txMicChunk[i] = micRing[micReadPos];
+      micReadPos = (micReadPos + 1) % MIC_RING_CAP;
+    }
+    micCount -= TX_CHUNK_SAMPLES;
+    webSocket.sendBIN((uint8_t*)txMicChunk, TX_CHUNK_SAMPLES * sizeof(int16_t));
+  }
 }
 
 void onWebSocketEvent(WStype_t type, uint8_t* payload, size_t length) {
   if (type == WStype_CONNECTED) {
     liveReady = true;
-    conversationActive = false;
-    // ตั้งค่าเริ่มต้นในโหมดพร้อมรอผู้สูงอายุกดปุ่มเริ่มสนทนา
-    webSocket.sendTXT("{\\"type\\":\\"conversation_stop\\",\\"silent\\":true}");
+    serverMicMuted = false;
+    resetMicBuffers();
+    flushSpeakerBuffer();
+    lastPingAt = millis();
+    Serial.println("[MindClip] WebSocket Connected (INMP441 + MAX98357A Ready)!");
   } else if (type == WStype_DISCONNECTED) {
     liveReady = false;
-  } else if (type == WStype_BIN && length > 0) {
+    serverMicMuted = false;
+    resetMicBuffers();
+    flushSpeakerBuffer();
+    Serial.println("[MindClip] WebSocket Disconnected, reconnecting...");
+  } else if (type == WStype_ERROR) {
+    Serial.println("[MindClip] WebSocket Error!");
+  } else if (type == WStype_TEXT && length > 0) {
+    String txt = String((const char*)payload).substring(0, length);
+    if (txt.indexOf("\\"mic_gate\\"") >= 0) {
+      if (txt.indexOf("\\"muted\\":true") >= 0) {
+        serverMicMuted = true;
+        micEchoHoldUntil = millis() + 750;
+        resetMicBuffers();
+      } else if (txt.indexOf("\\"muted\\":false") >= 0) {
+        serverMicMuted = false;
+        micEchoHoldUntil = millis() + 200;
+        resetMicBuffers();
+      }
+    } else if (txt.indexOf("\\"ready\\"") >= 0 || txt.indexOf("\\"conversation_state\\"") >= 0) {
+      if (txt.indexOf("\\"active\\":true") >= 0 || txt.indexOf("\\"conversationActive\\":true") >= 0) {
+        conversationActive = true;
+      } else if (txt.indexOf("\\"active\\":false") >= 0 || txt.indexOf("\\"conversationActive\\":false") >= 0) {
+        conversationActive = false;
+        resetMicBuffers();
+        flushSpeakerBuffer();
+      }
+    } else if (txt.indexOf("\\"interrupted\\"") >= 0) {
+      flushSpeakerBuffer();
+    } else if (txt.indexOf("\\"stop_siren\\"") >= 0) {
+      sirenActiveUntil = 0;
+      micEchoHoldUntil = millis() + 300;
+      flushSpeakerBuffer();
+      Serial.println("[MindClip] Remote stop_siren -> Siren silenced");
+    }
+  } else if (type == WStype_BIN && length >= 2) {
+    totalRxAudioBytes += length;
+    micEchoHoldUntil = millis() + 720; // ปิดไมค์ทันที + หน่วงหางเสียง 720ms กันเสียงสะท้อน
+    resetMicBuffers();
+    if (totalRxAudioBytes <= length || (totalRxAudioBytes % 32768) < length) {
+      Serial.printf("[MindClip] AI Speaker RX: %u bytes (total=%lu)\\n", (unsigned)length, totalRxAudioBytes);
+    }
     if (millis() >= sirenActiveUntil) {
-      size_t written = 0;
-      i2s_write(I2S_NUM_1, payload, length, &written, portMAX_DELAY);
+      pushSpeakerPcm16(payload, length); // เก็บลง Ring Buffer ทันที ไม่บล็อก Wi-Fi!
     }
   }
 }
 
 void handleActionButton() {
   unsigned long now = millis();
+  if (now < btnBootGuardUntil) return;
+
   bool raw = digitalRead(ACTION_BTN);
+  // หากขาปุ่มค้าง LOW ตั้งแต่เปิดเครื่องหรือสายหลุด ต้องรอให้กลับเป็น HIGH นิ่งอย่างน้อย 120ms ก่อนจึงจะรับคำสั่ง (กันไซเรนดังเองตอนบูต)
+  if (btnWaitingCleanHigh) {
+    if (raw == HIGH) {
+      if (btnHighStreakAt == 0) btnHighStreakAt = now;
+      if (now - btnHighStreakAt >= 120) {
+        btnWaitingCleanHigh = false;
+        btnLastRaw = HIGH;
+        btnStableState = HIGH;
+        btnLastDebounceAt = now;
+      }
+    } else {
+      btnHighStreakAt = 0;
+    }
+    return;
+  }
+
   if (raw != btnLastRaw) {
     btnLastDebounceAt = now;
     btnLastRaw = raw;
@@ -247,30 +735,41 @@ void handleActionButton() {
   if ((now - btnLastDebounceAt) >= BTN_DEBOUNCE_MS && raw != btnStableState) {
     btnStableState = raw;
     if (btnStableState == LOW) {
-      // เริ่มกดปุ่มลง
       btnPressedAt = now;
       sosTriggeredDuringHold = false;
     } else {
-      // ปล่อยปุ่ม: ถ้ายังกดไม่ถึง 3 วินาที = กดสั้น 1 ครั้งเพื่อเปิด/ปิดการสนทนา
-      if (!sosTriggeredDuringHold && (now - btnPressedAt >= BTN_DEBOUNCE_MS)) {
+      unsigned long heldMs = now - btnPressedAt;
+      if (!sosTriggeredDuringHold && heldMs >= BTN_DEBOUNCE_MS && heldMs < SOS_HOLD_MS) {
         conversationActive = !conversationActive;
+        resetMicBuffers();
         if (liveReady) {
           if (conversationActive) {
-            // เซิร์ฟเวอร์จะส่งเสียงพูด "เริ่มการสนทนา" ออกลำโพง และเปิดรับเสียงไมค์ทันที
+            Serial.println("[MindClip] Button -> conversation_start");
             webSocket.sendTXT("{\\"type\\":\\"conversation_start\\"}");
           } else {
-            // เซิร์ฟเวอร์จะส่งเสียงพูด "หยุดสนทนา" ออกลำโพง และหยุดฟังไมค์ชั่วคราว
+            Serial.println("[MindClip] Button -> conversation_stop");
+            flushSpeakerBuffer();
             webSocket.sendTXT("{\\"type\\":\\"conversation_stop\\"}");
           }
+        } else {
+          Serial.println("[MindClip] Button pressed while offline!");
         }
       }
     }
   }
 
-  // ถ้ากดค้างถึง 3 วินาที -> ทำงานเป็นปุ่มฉุกเฉิน SOS + เปิดเสียงไซเรนทันที
-  if (btnStableState == LOW && !sosTriggeredDuringHold && (now - btnPressedAt >= SOS_HOLD_MS)) {
+  // SOS ทำงานเฉพาะเมื่อปุ่มค้าง LOW ต่อเนื่องจริง 3 วินาทีเต็มโดยไม่เด้งขึ้น HIGH
+  if (ENABLE_HARDWARE_SOS_SIREN &&
+      btnStableState == LOW &&
+      raw == LOW &&
+      !sosTriggeredDuringHold &&
+      (now - btnPressedAt >= SOS_HOLD_MS)) {
     sosTriggeredDuringHold = true;
-    sirenActiveUntil = now + 7000; // ดังไซเรนผ่าน MAX98357A นาน 7 วินาทีทันที
+    sirenActiveUntil = now + 7000;
+    micEchoHoldUntil = now + 7600;
+    resetMicBuffers();
+    flushSpeakerBuffer();
+    Serial.println("[MindClip] Button HOLD 3s -> button_sos!");
     if (liveReady) {
       webSocket.sendTXT("{\\"type\\":\\"button_sos\\",\\"holdDurationMs\\":3000,\\"localSiren\\":true}");
     }
@@ -279,38 +778,63 @@ void handleActionButton() {
 
 void setup() {
   Serial.begin(115200);
+  delay(200);
+  Serial.println("\\n[MindClip] Booting Clip-On I2S (32-bit Mono Left 16kHz)...");
   pinMode(ACTION_BTN, INPUT_PULLUP);
+  btnWaitingCleanHigh = true;
+  btnHighStreakAt = 0;
+
+  setupI2SAudio();
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false); // ปิด Wi-Fi Power-Save ลดอาการกระตุก/ดีเลย์จาก DTIM
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) delay(300);
+  Serial.print("[MindClip] Connecting WiFi");
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.printf("\\n[MindClip] WiFi IP: %s RSSI: %d dBm\\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
-  setupI2SMic();
-  setupI2SSpeaker();
+  if (MINDCLIP_USE_SSL) {
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+    unsigned long ntpStart = millis();
+    while (time(nullptr) < 1700000000 && (millis() - ntpStart < 5000)) {
+      delay(150);
+    }
+  }
 
-  String path = String("/ws/esp32?rate=16000&token=") + DEVICE_TOKEN;
-  webSocket.beginSSL(OUNJAI_HOST, OUNJAI_PORT, path.c_str());
+  String path = String("/ws/esp32?rate=16000&mic=1&board=") + BOARD_MODEL + "&token=" + DEVICE_TOKEN;
+  if (MINDCLIP_USE_SSL) {
+    webSocket.beginSSL(MINDCLIP_HOST, MINDCLIP_PORT, path.c_str(), "", "");
+  } else {
+    webSocket.begin(MINDCLIP_HOST, MINDCLIP_PORT, path.c_str());
+  }
   webSocket.onEvent(onWebSocketEvent);
   webSocket.setReconnectInterval(3000);
+  webSocket.enableHeartbeat(15000, 3000, 2);
+  btnBootGuardUntil = millis() + 2000; // หน่วง 2 วิหลังบูต/ต่อ Wi-Fi ป้องกันปุ่มลั่นตอนเปิดเครื่อง
 }
 
 void loop() {
   webSocket.loop();
   handleActionButton();
 
-  if (millis() < sirenActiveUntil) {
-    // ขณะเปิดเสียงไซเรนฉุกเฉิน ให้สร้างคลื่นไซเรนออกลำโพงและพักการส่งไมค์ชั่วคราว
+  unsigned long now = millis();
+  if (liveReady && (now - lastPingAt >= 20000)) {
+    lastPingAt = now;
+    webSocket.sendTXT("{\\"type\\":\\"ping\\"}");
+  }
+
+  if (now < sirenActiveUntil) {
     writeHardwareSirenChunk();
     return;
   }
 
-  if (liveReady && conversationActive) {
-    size_t bytesRead = 0;
-    i2s_read(I2S_NUM_0, micBuffer, sizeof(micBuffer), &bytesRead, 20);
-    if (bytesRead > 0) {
-      webSocket.sendBIN((uint8_t*)micBuffer, bytesRead);
-    }
-  } else {
-    delay(10);
-  }
+  drainSpeakerRingToI2S();     // 1. เล่นเสียงลำโพงจาก Ring Buffer แบบ timeout สั้น (ไม่บล็อก Wi-Fi)
+  processInmp441Capture();     // 2. อ่านไมค์ 32-bit Mono Left -> PCM16 + Anti-Echo DMA drain
+  drainJitterRingOverWifi();   // 3. ส่ง Binary Frame 512 samples (1,024 bytes) ขึ้น /ws/esp32
+  delay(1);
 }`;
 }
 
@@ -326,6 +850,8 @@ export function CaregiverVaultPanel({
   onAuthFetch,
   onRefreshVault,
   onRefreshSummary,
+  onSwitchProfile,
+  onSelectTab,
 }: CaregiverVaultPanelProps) {
   const isEn = language === "en";
   // Passcode Gate State
@@ -333,6 +859,23 @@ export function CaregiverVaultPanel({
   const [confirmPasscodeInput, setConfirmPasscodeInput] = useState("");
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Multi-Profile Workspace Manager State
+  const [showCreateProfileForm, setShowCreateProfileForm] = useState(false);
+  const [newProfileHonorific, setNewProfileHonorific] = useState("คุณตา");
+  const [newProfileNickname, setNewProfileNickname] = useState("");
+  const [newProfileFullName, setNewProfileFullName] = useState("");
+  const [newProfileAge, setNewProfileAge] = useState("70");
+  const [newProfilePreset, setNewProfilePreset] = useState<AiPersonalityPreset>("warm_gentle");
+  const [newProfileRoleLabel, setNewProfileRoleLabel] = useState("น้องอุ่นใจ");
+  const [newProfileCustomPrompt, setNewProfileCustomPrompt] = useState("");
+  const [newProfileIncludeRoutines, setNewProfileIncludeRoutines] = useState(true);
+  const [profileActionBusy, setProfileActionBusy] = useState(false);
+  const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(null);
+  const [profileActionMsg, setProfileActionMsg] = useState<{
+    type: "ok" | "err";
+    text: string;
+  } | null>(null);
 
   // Profile Editor State
   const [profileDraft, setProfileDraft] = useState<PatientProfile | null>(null);
@@ -377,13 +920,55 @@ export function CaregiverVaultPanel({
   const [savingWm, setSavingWm] = useState(false);
   const [wmError, setWmError] = useState<string | null>(null);
 
-  // ESP32 State
-  const [deviceNameInput, setDeviceNameInput] = useState("ห้องนั่งเล่นคุณยาย (ESP32-S3)");
+  // ESP32 State (Dual ESP32-S3 & ESP32-C6 Support, persisted across web refreshes & app restarts)
+  const [selectedBoardModel, setSelectedBoardModel] = useState<Esp32BoardModel>(() => {
+    if (typeof window === "undefined") return "esp32-c6";
+    try {
+      return window.localStorage.getItem("ounjai_esp_board_v1") === "esp32-s3"
+        ? "esp32-s3"
+        : "esp32-c6";
+    } catch {
+      return "esp32-c6";
+    }
+  });
+  const [deviceNameInput, setDeviceNameInput] = useState(() => {
+    if (typeof window === "undefined") return "ห้องนั่งเล่นคุณยาย (ESP32-C6)";
+    try {
+      return (
+        window.localStorage.getItem("ounjai_esp_devname_v1") ||
+        "ห้องนั่งเล่นคุณยาย (ESP32-C6)"
+      );
+    } catch {
+      return "ห้องนั่งเล่นคุณยาย (ESP32-C6)";
+    }
+  });
   const [creatingDevice, setCreatingDevice] = useState(false);
   const [revealedToken, setRevealedToken] = useState<{
     name: string;
+    boardModel: Esp32BoardModel;
     token: string;
-  } | null>(null);
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const raw = window.localStorage.getItem("ounjai_esp_revealed_token_v1");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as {
+        name?: string;
+        boardModel?: Esp32BoardModel;
+        token?: string;
+      };
+      if (parsed && parsed.token && parsed.name) {
+        return {
+          name: parsed.name,
+          boardModel: parsed.boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3",
+          token: parsed.token,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [simConversationActive, setSimConversationActive] = useState(false);
   const [simStatusMsg, setSimStatusMsg] = useState<string | null>(null);
@@ -395,6 +980,56 @@ export function CaregiverVaultPanel({
   const simAudioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem("ounjai_esp_board_v1", selectedBoardModel);
+    } catch {
+      // ignore
+    }
+  }, [selectedBoardModel]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("ounjai_esp_devname_v1", deviceNameInput);
+    } catch {
+      // ignore
+    }
+  }, [deviceNameInput]);
+
+  useEffect(() => {
+    try {
+      if (revealedToken) {
+        window.localStorage.setItem("ounjai_esp_revealed_token_v1", JSON.stringify(revealedToken));
+      } else {
+        window.localStorage.removeItem("ounjai_esp_revealed_token_v1");
+      }
+    } catch {
+      // ignore
+    }
+  }, [revealedToken]);
+
+  // Auto-restore token from encrypted Caregiver Vault if refreshed or opened from another browser
+  useEffect(() => {
+    if (!vault?.esp32Devices?.length) return;
+    setRevealedToken((prev) => {
+      if (prev && vault.esp32Devices.some((d) => d.rawToken === prev.token)) {
+        return prev;
+      }
+      const matchBoard =
+        vault.esp32Devices.find(
+          (d) => (d.boardModel || "esp32-s3") === selectedBoardModel && d.rawToken
+        ) || vault.esp32Devices.find((d) => Boolean(d.rawToken));
+      if (matchBoard?.rawToken) {
+        return {
+          name: matchBoard.name,
+          boardModel: matchBoard.boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3",
+          token: matchBoard.rawToken,
+        };
+      }
+      return prev;
+    });
+  }, [vault?.esp32Devices, selectedBoardModel]);
+
+  useEffect(() => {
     if (vault?.profile) {
       setProfileDraft(vault.profile);
       setDeceasedText(vault.profile.deceasedLovedOnes.join(", "));
@@ -402,9 +1037,18 @@ export function CaregiverVaultPanel({
     }
   }, [vault?.profile]);
 
-  // Automatically generate AI daily summaries when opening the history tab if any day is stale
+  // Clear ephemeral per-view UI states whenever activeProfileId switches
   useEffect(() => {
-    if (activeTab !== "logs" || !careToken || !vault?.dailySummaries?.length) return;
+    setExpandedSessionMap({});
+    setProfileFeedback(null);
+    setRoutineError(null);
+    setWmError(null);
+    setConfirmDeleteProfileId(null);
+  }, [vault?.activeProfileId]);
+
+  // Automatically generate AI daily summaries when opening logs/overview if any day is stale
+  useEffect(() => {
+    if ((activeTab !== "logs" && activeTab !== "overview") || !careToken || !vault?.dailySummaries?.length) return;
     const stale = vault.dailySummaries.filter((d) => d.generatedBy !== "ai" || d.needsRefresh);
     if (stale.length === 0) return;
     const sig = stale.map((d) => `${d.date}:${d.messageCount}`).join("|");
@@ -594,10 +1238,40 @@ export function CaregiverVaultPanel({
     );
   }
 
-  // ============================================================================
-  // Tab 2: Patient Profile & Nolan Training Guardrails
-  // ============================================================================
-  if (activeTab === "profile" && profileDraft) {
+  const handleSelectBoard = (board: Esp32BoardModel) => {
+    setSelectedBoardModel(board);
+    setDeviceNameInput((prev) => {
+      if (prev.includes("ESP32-S3") && board === "esp32-c6") {
+        return prev.replace("ESP32-S3", "ESP32-C6");
+      }
+      if (prev.includes("ESP32-C6") && board === "esp32-s3") {
+        return prev.replace("ESP32-C6", "ESP32-S3");
+      }
+      return prev;
+    });
+  };
+
+  const renderCareTabContent = () => {
+    // ============================================================================
+    // Tab 1: All-in-One Single-Page Daily Summary & Control Dashboard
+    // ============================================================================
+    if (activeTab === "overview") {
+      return (
+        <AllInOneDailySummaryPanel
+          language={language}
+          vault={vault}
+          onAuthFetch={onAuthFetch}
+          onRefreshVault={onRefreshVault}
+          onRefreshSummary={onRefreshSummary}
+          onNavigateTab={(tab: OverviewTargetTab) => onSelectTab?.(tab)}
+        />
+      );
+    }
+
+    // ============================================================================
+    // Tab 2: Patient Profile & Nolan Training Guardrails
+    // ============================================================================
+    if (activeTab === "profile" && profileDraft) {
     const handleSaveProfile = async (e: React.FormEvent) => {
       e.preventDefault();
       setSavingProfile(true);
@@ -712,6 +1386,108 @@ export function CaregiverVaultPanel({
             {profileFeedback.text}
           </div>
         )}
+
+        {/* Per-Profile AI Personality & Speaking Role */}
+        <section className="bg-white border border-rose-200/80 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 inline-flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-rose-600" aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? "AI Companion Personality for This Profile"
+                    : "บุคลิกภาพและน้ำเสียงของ AI ประจำโปรไฟล์นี้ (เปลี่ยนอัตโนมัติตามโปรไฟล์)"}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isEn
+                  ? "Each profile keeps its own AI voice persona, speaking style, and isolated memory history."
+                  : "แต่ละโปรไฟล์จะมีบุคลิก AI ชื่อเรียกแทนตัว และประวัติความจำแยกจากกัน 100%"}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {AI_PERSONALITY_OPTIONS.map((opt) => {
+              const selected =
+                (profileDraft.aiPersonalityPreset || "warm_gentle") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    setProfileDraft({
+                      ...profileDraft,
+                      aiPersonalityPreset: opt.id,
+                      aiVoiceRoleLabel:
+                        profileDraft.aiVoiceRoleLabel?.trim() || opt.defaultRoleTh,
+                    })
+                  }
+                  className={`text-left p-3.5 rounded-2xl border transition-colors cursor-pointer space-y-1 ${
+                    selected
+                      ? "bg-rose-50 border-rose-500 text-rose-950"
+                      : "bg-slate-50/70 border-slate-200 hover:bg-white text-slate-800"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold">
+                      {isEn ? opt.enTitle : opt.thTitle}
+                    </span>
+                    {selected && (
+                      <Check className="w-3.5 h-3.5 text-rose-600 shrink-0" aria-hidden="true" />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {isEn ? opt.enDesc : opt.thDesc}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+            <div>
+              <label className="block text-xs text-slate-600 mb-1">
+                {isEn ? "AI Role / Name Label" : "ชื่อเรียกแทนตัว AI ของโปรไฟล์นี้"}
+              </label>
+              <input
+                type="text"
+                value={profileDraft.aiVoiceRoleLabel || ""}
+                onChange={(e) =>
+                  setProfileDraft({
+                    ...profileDraft,
+                    aiVoiceRoleLabel: e.target.value,
+                  })
+                }
+                placeholder="เช่น น้องอุ่นใจ / พี่ใจดี / โค้ชอุ่นใจ"
+                className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:border-rose-500"
+              />
+            </div>
+            <div className="lg:col-span-2">
+              <label className="block text-xs text-slate-600 mb-1">
+                {isEn
+                  ? "Custom AI Personality Instructions (Optional)"
+                  : "คำสั่งบุคลิกภาพและวิธีพูดคุยเพิ่มเติมสำหรับโปรไฟล์นี้"}
+              </label>
+              <textarea
+                rows={2}
+                value={profileDraft.aiPersonalityCustomPrompt || ""}
+                onChange={(e) =>
+                  setProfileDraft({
+                    ...profileDraft,
+                    aiPersonalityCustomPrompt: e.target.value,
+                  })
+                }
+                placeholder={
+                  isEn
+                    ? "e.g., Speak gently with polite Thai particles, enjoy light jokes about gardening, praise effort warmly."
+                    : "เช่น พูดสำเนียงสุภาพ ชอบหยอดมุกเบาๆ ให้กำลังใจเก่ง เน้นชวนคุยเรื่องทำอาหารและสวนมะลิ"
+                }
+                className="w-full p-3 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:border-rose-500"
+              />
+            </div>
+          </div>
+        </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Patient Identity & Reality Orientation */}
@@ -1458,6 +2234,25 @@ export function CaregiverVaultPanel({
       await onRefreshSummary();
     };
 
+    const handleDeleteAlert = async (alertId: string) => {
+      await onAuthFetch(`/api/care/alerts/${encodeURIComponent(alertId)}`, {
+        method: "DELETE",
+      });
+      await onRefreshVault();
+      await onRefreshSummary();
+    };
+
+    const handleDeleteDay = async (dateIso: string) => {
+      await onAuthFetch(`/api/care/daily-summaries/${encodeURIComponent(dateIso)}`, {
+        method: "DELETE",
+      });
+      if (selectedDateFilter === dateIso) {
+        setSelectedDateFilter("all");
+      }
+      await onRefreshVault();
+      await onRefreshSummary();
+    };
+
     const handleDeleteSession = async (sessionId: string) => {
       await onAuthFetch(`/api/care/sessions/${encodeURIComponent(sessionId)}`, {
         method: "DELETE",
@@ -2150,6 +2945,14 @@ export function CaregiverVaultPanel({
                                 : "สรุปใหม่ด้วย AI"}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteDay(day.date)}
+                          aria-label={isEn ? `Delete day ${day.date}` : `ลบข้อมูลวันที่ ${day.date}`}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       </div>
                     </div>
 
@@ -2414,15 +3217,25 @@ export function CaregiverVaultPanel({
                     )}
                   </div>
 
-                  {!al.acknowledged && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!al.acknowledged && (
+                      <button
+                        type="button"
+                        onClick={() => void handleAcknowledge(al.id)}
+                        className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium shrink-0 cursor-pointer transition-colors"
+                      >
+                        รับทราบแจ้งเตือน
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => void handleAcknowledge(al.id)}
-                      className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium shrink-0 cursor-pointer transition-colors"
+                      onClick={() => void handleDeleteAlert(al.id)}
+                      aria-label="ลบแจ้งเตือนนี้"
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-slate-400 hover:text-red-700 cursor-pointer"
                     >
-                      รับทราบแจ้งเตือน
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
                     </button>
-                  )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -2455,14 +3268,24 @@ export function CaregiverVaultPanel({
   }
 
   // ============================================================================
-  // Tab 5: ESP32-S3 + Mic + Speaker <-> Gemini 3.8 Live Integration
+  // Tab 5: ESP32-S3 & ESP32-C6 Dual Speaker Integration + Drivers Guide
   // ============================================================================
   const currentHost =
     typeof window !== "undefined" ? window.location.host : "your-app.run.app";
+  const currentUseSsl =
+    typeof window !== "undefined" ? window.location.protocol === "https:" : true;
+  const currentPort =
+    typeof window !== "undefined"
+      ? Number(window.location.port) || (currentUseSsl ? 443 : 80)
+      : 443;
   const arduinoCode = buildEsp32ArduinoSnippet(
     currentHost,
-    revealedToken?.token || ""
+    revealedToken?.token || "",
+    selectedBoardModel,
+    currentUseSsl,
+    currentPort
   );
+  const isC6 = selectedBoardModel === "esp32-c6";
 
   const handleGenerateEsp32Token = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2472,16 +3295,20 @@ export function CaregiverVaultPanel({
       const res = await onAuthFetch("/api/care/esp32/tokens", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: deviceNameInput.trim() }),
+        body: JSON.stringify({
+          name: deviceNameInput.trim(),
+          boardModel: selectedBoardModel,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         rawToken?: string;
-        device?: { name: string };
+        device?: { name: string; boardModel?: Esp32BoardModel };
       };
       if (res.ok && data.rawToken) {
         setRevealedToken({
           name: data.device?.name || deviceNameInput.trim(),
+          boardModel: data.device?.boardModel || selectedBoardModel,
           token: data.rawToken,
         });
         await onRefreshVault();
@@ -2607,83 +3434,170 @@ export function CaregiverVaultPanel({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Architecture Flow */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-        <div className="space-y-1">
-          <h1 className="text-xl font-semibold text-slate-900">
-            การเชื่อมต่อ ESP32 + ไมโครโฟน + ลำโพง เข้ากับ Gemini 3.8 Live
-          </h1>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            ESP32 เชื่อมต่อผ่าน WebSocket Proxy ของเซิร์ฟเวอร์นี้ (<span className="font-mono">wss://{currentHost}/ws/esp32?rate=16000&amp;token=...</span>) เพื่อส่งเสียง PCM16 16kHz เข้า <span className="font-mono">gemini-3.8-live</span> โดย <span className="font-semibold text-slate-900">GEMINI_API_KEY จะอยู่บนเซิร์ฟเวอร์เท่านั้น ไม่หลุดไปที่ตัวบอร์ด</span>
-          </p>
+    <div className="space-y-5 sm:space-y-6">
+      {/* Architecture Flow + Dual Board Switcher */}
+      <section className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-lg sm:text-xl font-semibold text-slate-900">
+              {isEn
+                ? "Smart Home Speakers: ESP32-S3 & ESP32-C6"
+                : "อุปกรณ์ลำโพงบ้าน: รองรับทั้ง ESP32-S3 และ ESP32-C6"}
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              เชื่อมต่อที่{" "}
+              <span className="font-mono text-slate-800">
+                wss://{currentHost}/ws/esp32?rate=16000&amp;mic=1&amp;board={selectedBoardModel}&amp;token=...
+              </span>{" "}
+              รองรับทั้งไมค์ <span className="font-semibold text-slate-900">INMP441</span> และลำโพง{" "}
+              <span className="font-semibold text-slate-900">MAX98357A</span> พร้อมระบบกันเสียงสะท้อน 3 ชั้นและ Ring Buffer กัน Wi-Fi สะดุด
+            </p>
+          </div>
+
+          {/* Board Selector */}
+          <div className="inline-flex items-center p-1 bg-slate-100 rounded-2xl shrink-0 self-start">
+            {(
+              [
+                { id: "esp32-s3", label: "ESP32-S3" },
+                { id: "esp32-c6", label: "ESP32-C6" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => handleSelectBoard(opt.id)}
+                className={`min-h-[42px] px-4 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                  selectedBoardModel === opt.id
+                    ? "bg-white text-rose-600 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-200">
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-rose-600">ขั้นตอนที่ 1 · ฮาร์ดแวร์</p>
-            <p className="text-sm font-semibold text-slate-900">ESP32-S3 + INMP441 + MAX98357A</p>
-            <p className="text-xs text-slate-600">
-              อ่านเสียงไมค์ I2S 16kHz Mono 16-bit ส่งเป็น Binary WebSocket Frames และเล่นเสียงที่ได้รับออกลำโพง I2S 16kHz
-            </p>
+        {/* Driver & Software Installation Guide ("ต้องลง Driver อะไรของใครบ้าง") */}
+        <div className="pt-4 border-t border-slate-200/80 space-y-3">
+          <h2 className="text-sm font-semibold text-slate-900">
+            {isEn
+              ? "Required Drivers, Board Packages & Libraries"
+              : "ต้องลง Driver, Board Package และ Library อะไรของใครบ้าง"}
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-2 pr-3 font-medium">รายการ</th>
+                  <th className="py-2 pr-3 font-medium">ผู้พัฒนา / เจ้าของ</th>
+                  <th className="py-2 font-medium">ใช้เมื่อไร / รองรับบอร์ด</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 text-slate-700">
+                <tr>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">
+                    บอร์ดแพ็กเกจ <span className="font-mono">esp32</span> (v3.0.0+)
+                  </td>
+                  <td className="py-2.5 pr-3 font-medium">Espressif Systems</td>
+                  <td className="py-2.5">
+                    จำเป็นใน Arduino IDE (รวมไลบรารี <span className="font-mono">ESP_I2S</span> แล้ว ใช้ได้ทั้ง S3 และ C6)
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">
+                    USB CDC / Serial-JTAG (ใน OS)
+                  </td>
+                  <td className="py-2.5 pr-3">Microsoft / Apple (มาพร้อม Windows 10/11 &amp; macOS)</td>
+                  <td className="py-2.5">
+                    ไม่ต้องลง Driver เพิ่มเมื่อเสียบช่อง Native USB ของ ESP32-S3 และ ESP32-C6 (เปิด USB CDC On Boot)
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">
+                    CP210x Universal / VCP Driver
+                  </td>
+                  <td className="py-2.5 pr-3 font-medium">Silicon Labs</td>
+                  <td className="py-2.5">
+                    ลงเพิ่มเฉพาะบอร์ด S3/C6 ที่เสียบช่อง UART และใช้ชิป <span className="font-mono">CP2102 / CP2104</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">
+                    CH340 / CH341 / CH343 Driver
+                  </td>
+                  <td className="py-2.5 pr-3 font-medium">WCH (Nanjing Qinheng)</td>
+                  <td className="py-2.5">
+                    ลงเพิ่มเฉพาะบอร์ด S3/C6 ที่เสียบช่อง UART และใช้ชิป <span className="font-mono">CH340 / CH343</span>
+                  </td>
+                </tr>
+                <tr>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">
+                    Library: <span className="font-mono">WebSockets</span>
+                  </td>
+                  <td className="py-2.5 pr-3 font-medium">Markus Sattler (Links2004)</td>
+                  <td className="py-2.5">
+                    ติดตั้งผ่าน Arduino Library Manager สำหรับเชื่อมต่อ <span className="font-mono">wss://</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-rose-600">ขั้นตอนที่ 2 · Secure Bridge</p>
-            <p className="text-sm font-semibold text-slate-900">Ounjai Server (/ws/esp32)</p>
-            <p className="text-xs text-slate-600">
-              ตรวจสอบ Device Token (SHA-256) โหลดโปรไฟล์และตารางยาจากคลังเข้ารหัส และบันทึกแชทลง Vault อัตโนมัติ
-            </p>
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium text-rose-600">ขั้นตอนที่ 3 · Gemini 3.8 Live</p>
-            <p className="text-sm font-semibold text-slate-900">Bidirectional Audio + Tools</p>
-            <p className="text-xs text-slate-600">
-              ประมวลผลเสียงพูดแบบเรียลไทม์ ลดความถี่เสียงตอบกลับ 24kHz → 16kHz ให้บอร์ด พร้อมสั่งเตือนผู้ดูแลและเช็กอินยา
-            </p>
-          </div>
+          <p className="text-[11px] text-slate-500 font-mono break-all">
+            Board Manager URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          </p>
         </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Device Token Manager & I2S Pinout */}
-        <div className="lg:col-span-5 space-y-6">
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              สร้างรหัสเชื่อมต่อบอร์ด (ESP32 Device Token)
-            </h2>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
+        {/* Device Token Manager & Dynamic I2S Pinout */}
+        <div className="lg:col-span-5 space-y-5">
+          <section className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900">
+                สร้างรหัสเชื่อมต่อบอร์ด ({isC6 ? "ESP32-C6" : "ESP32-S3"})
+              </h2>
+              <p className="text-xs text-slate-500">
+                รหัสเชื่อมต่อจะถูกบันทึกถาวรในคลังเข้ารหัส แม้ปิดแอปหรือรีเฟรชหน้าเว็บก็ยังอยู่ครบครับ
+              </p>
+            </div>
             <form onSubmit={handleGenerateEsp32Token} className="flex items-center gap-2">
               <input
                 type="text"
                 value={deviceNameInput}
                 onChange={(e) => setDeviceNameInput(e.target.value)}
                 placeholder="ชื่อห้องหรือบอร์ด"
-                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:border-rose-500"
+                className="flex-1 min-w-0 h-11 px-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-base sm:text-sm focus:bg-white focus:outline-none focus:border-rose-500"
               />
               <button
                 type="submit"
                 disabled={creatingDevice}
-                className="h-10 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium shrink-0 cursor-pointer disabled:opacity-50"
               >
                 {creatingDevice ? "กำลังสร้าง..." : "สร้างโทเคน"}
               </button>
             </form>
 
             {revealedToken && (
-              <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-xs text-amber-900 font-medium">
                   <span className="inline-flex items-center gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>คัดลอกโทเคนนี้ทันที (แสดงครั้งเดียวเท่านั้น): {revealedToken.name}</span>
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      คัดลอกทันที ({revealedToken.boardModel === "esp32-c6" ? "ESP32-C6" : "ESP32-S3"}):{" "}
+                      {revealedToken.name}
+                    </span>
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <code className="flex-1 min-w-0 truncate font-mono text-xs bg-white px-2.5 py-1.5 rounded-lg border border-amber-200 text-slate-900">
+                  <code className="flex-1 min-w-0 truncate font-mono text-xs bg-white px-2.5 py-1.5 rounded-xl border border-amber-200 text-slate-900">
                     {revealedToken.token}
                   </code>
                   <button
                     type="button"
                     onClick={() => void handleCopy("token", revealedToken.token)}
-                    className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-xs font-medium text-amber-900 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-xs font-medium text-amber-900 inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
                     <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>{copiedKey === "token" ? "คัดลอกแล้ว" : "คัดลอก"}</span>
@@ -2701,13 +3615,17 @@ export function CaregiverVaultPanel({
                 vault.esp32Devices.map((dev) => (
                   <div
                     key={dev.id}
-                    className="py-3 flex items-center justify-between gap-3"
+                    className="py-3 flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-slate-900 truncate">
                         {dev.name}
                       </p>
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums">
+                        <span className="font-mono text-slate-700">
+                          {dev.boardModel === "esp32-c6" ? "ESP32-C6" : "ESP32-S3"}
+                        </span>
+                        <span aria-hidden="true">·</span>
                         <span className="font-mono">{dev.tokenPrefix}…</span>
                         <span aria-hidden="true">·</span>
                         <span className={dev.connected ? "text-emerald-700 font-medium" : ""}>
@@ -2715,64 +3633,109 @@ export function CaregiverVaultPanel({
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleRevokeDevice(dev.id)}
-                      className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-red-50 hover:border-red-200 text-xs text-slate-600 hover:text-red-700 cursor-pointer shrink-0"
-                    >
-                      เพิกถอน
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {dev.rawToken && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRevealedToken({
+                                name: dev.name,
+                                boardModel: dev.boardModel === "esp32-c6" ? "esp32-c6" : "esp32-s3",
+                                token: dev.rawToken!,
+                              });
+                              void handleCopy(`dev-${dev.id}`, dev.rawToken!);
+                            }}
+                            className="min-h-[38px] px-2.5 py-1 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs text-slate-700 cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                            <span>{copiedKey === `dev-${dev.id}` ? "คัดลอกแล้ว" : "ใช้/คัดลอก"}</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeDevice(dev.id)}
+                        className="min-h-[38px] px-2.5 py-1 rounded-xl border border-slate-200 hover:bg-red-50 hover:border-red-200 text-xs text-slate-600 hover:text-red-700 cursor-pointer"
+                      >
+                        เพิกถอน
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
             </div>
           </section>
 
-          {/* I2S Pinout Table */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
+          {/* Dynamic I2S Pinout Table for ESP32-S3 and ESP32-C6 (MAX98357A + INMP441) */}
+          <section className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 space-y-3">
             <h2 className="text-sm font-semibold text-slate-900">
-              ตารางต่อสาย I2S (ใช้ได้ทั้ง ESP32 30-pin และ ESP32-S3)
+              ตารางต่อสาย {isC6 ? "ESP32-C6" : "ESP32-S3"} + ลำโพง MAX98357A + ไมค์ INMP441
             </h2>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead>
                   <tr className="border-b border-slate-200 text-slate-500">
                     <th className="py-2 font-medium">อุปกรณ์</th>
-                    <th className="py-2 font-medium">ขาโมดูล</th>
-                    <th className="py-2 font-medium text-right">GPIO ESP32 / S3</th>
+                    <th className="py-2 font-medium">ขาโมดูล / ช่องทาง</th>
+                    <th className="py-2 font-medium text-right">
+                      {isC6 ? "GPIO ESP32-C6" : "GPIO ESP32-S3"}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-mono text-slate-700">
                   <tr>
-                    <td className="py-2 font-sans">ไมค์ INMP441</td>
-                    <td className="py-2">WS / SCK / SD</td>
-                    <td className="py-2 text-right tabular-nums">4 / 5 / 13</td>
+                    <td className="py-2 font-sans">ไมค์ INMP441 (I2S RX)</td>
+                    <td className="py-2">SCK / WS / SD</td>
+                    <td className="py-2 text-right tabular-nums text-emerald-700 font-semibold">
+                      {isC6 ? "6 (แชร์ BCLK) / 7 (แชร์ LRC) / 2" : "4 / 5 / 6 (แยกบัส I2S1)"}
+                    </td>
                   </tr>
                   <tr>
-                    <td className="py-2 font-sans">แอมป์ MAX98357A</td>
+                    <td className="py-2 font-sans">INMP441 (ไฟเลี้ยง/ช่อง)</td>
+                    <td className="py-2">VDD / GND / L/R</td>
+                    <td className="py-2 text-right font-sans">VDD → 3.3V · L/R → GND (Left)</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2 font-sans">แอมป์ลำโพง MAX98357A</td>
                     <td className="py-2">LRC / BCLK / DIN</td>
-                    <td className="py-2 text-right tabular-nums">15 / 18 / 21</td>
+                    <td className="py-2 text-right tabular-nums">
+                      {isC6 ? "7 / 6 / 8" : "15 / 18 / 21"}
+                    </td>
                   </tr>
                   <tr>
-                    <td className="py-2 font-sans">MAX98357A (เสียง/ช่อง)</td>
-                    <td className="py-2">SD / GAIN</td>
-                    <td className="py-2 text-right font-sans">SD → 3.3V · GAIN ปล่อยลอย</td>
+                    <td className="py-2 font-sans">MAX98357A (เปิดเสียง/เกน)</td>
+                    <td className="py-2">SD / GAIN / VIN</td>
+                    <td className="py-2 text-right font-sans">SD → 3.3V · GAIN ลอย · VIN → 5V</td>
                   </tr>
                   <tr>
-                    <td className="py-2 font-sans">ปุ่มเปิด-ปิด / ฉุกเฉิน (กด 1 ครั้ง · ค้าง 3 วิ)</td>
+                    <td className="py-2 font-sans">ปุ่มอเนกประสงค์ (1 ครั้ง / ค้าง 3 วิ)</td>
                     <td className="py-2">Button → GND</td>
-                    <td className="py-2 text-right tabular-nums">GPIO 0 (BOOT)</td>
+                    <td className="py-2 text-right tabular-nums">
+                      {isC6 ? "GPIO 9 (BOOT)" : "GPIO 0 (BOOT)"}
+                    </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              หลีกเลี่ยงขา 16, 17 (ไม่มีบนบอร์ด 30-pin / ชน PSRAM) และขา 6–11 (Flash) แล้ว กดสั้น 1 ครั้งเพื่อสลับ &quot;เริ่มการสนทนา / หยุดสนทนา&quot; และกดค้าง 3 วินาทีเพื่อส่ง SOS + เสียงไซเรน
-            </p>
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1.5 leading-relaxed">
+              <p className="font-semibold">
+                สถาปัตยกรรม MindClip (INMP441 + MAX98357A แบบ I2S 32-bit Mono Left 16kHz):
+              </p>
+              <p>
+                1. <span className="font-semibold">แปลงเสียงชัดระดับ Loopback:</span> อ่าน <span className="font-mono">int32_t</span> ตรงกับขาเดิม (SD=GPIO2, DIN=GPIO8, BCLK=6, LRC=7) แปลงเป็น PCM16 16kHz ส่งทีละ 512 ตัวอย่าง (<span className="font-mono">1,024 bytes / 32ms</span>) พร้อมตัวกันเสียงแตก (Soft-Limiter)
+              </p>
+              <p>
+                2. <span className="font-semibold">ไม่บล็อก Wi-Fi / WebSocket:</span> ใช้ไดรเวอร์ ESP-IDF <span className="font-mono">driver/i2s_std.h</span> ตั้ง Timeout สั้น (5–8ms แทน <span className="font-mono">portMAX_DELAY</span>) + Ring Buffer แยก TX/RX และปิด Wi-Fi Sleep
+              </p>
+              <p>
+                3. <span className="font-semibold">กันเสียงสะท้อน &amp; ปิดเสียงเงียบทันที:</span> ระหว่าง AI พูดหรือได้รับ <span className="font-mono">mic_gate</span>/<span className="font-mono">conversation_stop</span> บอร์ดจะล้างบัฟเฟอร์ลำโพงและระบาย RX DMA ทิ้งอัตโนมัติ (หันรู INMP441 ออกจากลำโพง ปล่อย GAIN ลอย)
+              </p>
+            </div>
           </section>
 
           {/* Interactive Multifunction ESP32 Button Simulator */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+          <section className="bg-white border border-slate-200/80 rounded-3xl p-5 sm:p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
                 จำลองปุ่มบน ESP32 (กด 1 ครั้ง / ค้าง 3 วิ)
@@ -2813,7 +3776,7 @@ export function CaregiverVaultPanel({
                   }
                 }}
                 disabled={simBusy}
-                className={`w-full py-3.5 px-4 rounded-xl text-sm font-semibold transition-colors cursor-pointer select-none flex items-center justify-center gap-2 ${
+                className={`w-full min-h-[48px] py-3 px-4 rounded-2xl text-sm font-semibold transition-colors cursor-pointer select-none flex items-center justify-center gap-2 ${
                   holdElapsedMs > 0
                     ? "bg-red-700 text-white"
                     : simConversationActive
@@ -2847,7 +3810,7 @@ export function CaregiverVaultPanel({
                   onClick={() =>
                     void triggerSimulatedButtonAction(simConversationActive ? "stop" : "start")
                   }
-                  className="py-2 px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] py-2 px-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer disabled:opacity-50"
                 >
                   {simConversationActive ? 'ทดสอบพูด "หยุดสนทนา"' : 'ทดสอบพูด "เริ่มการสนทนา"'}
                 </button>
@@ -2855,14 +3818,14 @@ export function CaregiverVaultPanel({
                   type="button"
                   disabled={simBusy}
                   onClick={() => void triggerSimulatedButtonAction("sos")}
-                  className="py-2 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-700 cursor-pointer disabled:opacity-50"
+                  className="min-h-[44px] py-2 px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-xs font-medium text-red-700 cursor-pointer disabled:opacity-50"
                 >
                   ทดสอบไซเรน SOS (3 วิ)
                 </button>
               </div>
 
               {simStatusMsg && (
-                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
                   {simStatusMsg}
                 </p>
               )}
@@ -2871,20 +3834,22 @@ export function CaregiverVaultPanel({
         </div>
 
         {/* Arduino Firmware Snippet */}
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+        <section className="lg:col-span-7 bg-white border border-slate-200/80 rounded-3xl overflow-hidden flex flex-col">
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">
-                โค้ด Arduino C++ สำหรับ ESP32 / ESP32-S3 (ปุ่มเริ่ม-หยุด + กดค้าง 3 วิ ไซเรน SOS)
+                โค้ด MindClip สำหรับ {isC6 ? "ESP32-C6" : "ESP32-S3"} (INMP441 + MAX98357A · Non-Blocking I2S)
               </h2>
               <p className="text-xs text-slate-500">
-                กดปุ่ม 1 ครั้งพูดเริ่ม/หยุดสนทนา · กดค้าง 3 วินาทีเปิดเสียงไซเรนผ่าน MAX98357A และแจ้งเตือนผู้ดูแล
+                {isC6
+                  ? "ESP32-C6 driver/i2s_std.h Full-Duplex 32-bit Mono Left 16kHz · Ring Buffer ไม่มี portMAX_DELAY + Anti-Echo"
+                  : "ESP32-S3 แยกบัส TX/RX อิสระ 32-bit Mono Left 16kHz · Ring Buffer ไม่มี portMAX_DELAY + Anti-Echo"}
               </p>
             </div>
             <button
               type="button"
               onClick={() => void handleCopy("sketch", arduinoCode)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
               <span>{copiedKey === "sketch" ? "คัดลอกโค้ดแล้ว" : "คัดลอกโค้ด"}</span>
@@ -2895,6 +3860,396 @@ export function CaregiverVaultPanel({
           </pre>
         </section>
       </div>
+    </div>
+  );
+  };
+
+  const handleVaultSwitchProfile = async (profileId: string) => {
+    if (!profileId || profileId === vault.activeProfileId || profileActionBusy) return;
+    setProfileActionBusy(true);
+    setProfileActionMsg(null);
+    try {
+      if (onSwitchProfile) {
+        await onSwitchProfile(profileId);
+      } else {
+        const res = await fetch("/api/care/profiles/switch", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Requested-With": "XMLHttpRequest",
+          },
+          body: JSON.stringify({ profileId }),
+        });
+        if (res.ok) {
+          await onRefreshVault();
+          await onRefreshSummary();
+        }
+      }
+    } finally {
+      setProfileActionBusy(false);
+    }
+  };
+
+  const handleCreateNewProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProfileNickname.trim() && !newProfileFullName.trim()) {
+      setProfileActionMsg({
+        type: "err",
+        text: isEn
+          ? "Please enter a nickname or full name for the new profile."
+          : "กรุณากรอกชื่อเล่นหรือชื่อ-นามสกุลของโปรไฟล์ใหม่",
+      });
+      return;
+    }
+    setProfileActionBusy(true);
+    setProfileActionMsg(null);
+    try {
+      const parsedAge = newProfileAge.trim() ? Number(newProfileAge) : null;
+      const res = await onAuthFetch("/api/care/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          honorific: newProfileHonorific.trim() || "คุณ",
+          nickname: newProfileNickname.trim(),
+          fullName: newProfileFullName.trim(),
+          age: parsedAge && !Number.isNaN(parsedAge) ? parsedAge : null,
+          aiPersonalityPreset: newProfilePreset,
+          aiVoiceRoleLabel: newProfileRoleLabel.trim() || "น้องอุ่นใจ",
+          aiPersonalityCustomPrompt: newProfileCustomPrompt.trim(),
+          includeDefaultRoutines: newProfileIncludeRoutines,
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setProfileActionMsg({
+          type: "err",
+          text: data.error || "สร้างโปรไฟล์ไม่สำเร็จ",
+        });
+        return;
+      }
+      setNewProfileNickname("");
+      setNewProfileFullName("");
+      setNewProfileCustomPrompt("");
+      setShowCreateProfileForm(false);
+      await onRefreshVault();
+      await onRefreshSummary();
+      setProfileActionMsg({
+        type: "ok",
+        text: isEn
+          ? "Created isolated profile & switched active workspace."
+          : "สร้างโปรไฟล์ใหม่แบบแยกข้อมูลอิสระ และสลับใช้งานเรียบร้อยแล้ว",
+      });
+    } catch {
+      setProfileActionMsg({
+        type: "err",
+        text: isEn ? "Server connection error." : "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้",
+      });
+    } finally {
+      setProfileActionBusy(false);
+    }
+  };
+
+  const handleDeleteProfile = async (profileId: string) => {
+    if (profileActionBusy || (vault.profiles?.length || 0) <= 1) return;
+    setProfileActionBusy(true);
+    setProfileActionMsg(null);
+    try {
+      const res = await onAuthFetch(`/api/care/profiles/${encodeURIComponent(profileId)}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setProfileActionMsg({
+          type: "err",
+          text: data.error || "ลบโปรไฟล์ไม่สำเร็จ",
+        });
+        return;
+      }
+      setConfirmDeleteProfileId(null);
+      await onRefreshVault();
+      await onRefreshSummary();
+      setProfileActionMsg({
+        type: "ok",
+        text: isEn ? "Profile deleted." : "ลบโปรไฟล์เรียบร้อยแล้ว",
+      });
+    } catch {
+      setProfileActionMsg({
+        type: "err",
+        text: isEn ? "Failed to delete profile." : "เกิดข้อผิดพลาดในการลบโปรไฟล์",
+      });
+    } finally {
+      setProfileActionBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 sm:space-y-5">
+      {/* Isolated Multi-Profile Switcher & Manager */}
+      <section className="bg-white border border-slate-200/80 rounded-3xl p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="space-y-0.5">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+              <Users className="w-4 h-4 text-rose-600" aria-hidden="true" />
+              <span>
+                {isEn
+                  ? "Isolated Multi-Profile Mode (Zero Cross-Profile Data Access)"
+                  : "โหมดหลายโปรไฟล์ (แยกประวัติคุย ความจำ กิจวัตร และบุคลิก AI อิสระไม่ปะปนกัน)"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              {isEn
+                ? "Switching profiles changes chat history, daily summaries, routines, and AI persona immediately."
+                : "เมื่อสลับโปรไฟล์ ระบบจะสลับประวัติการคุย กราฟอารมณ์ กิจวัตร และบุคลิกของ AI ตามโปรไฟล์นั้นทันที"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowCreateProfileForm((v) => !v);
+              setProfileActionMsg(null);
+            }}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{showCreateProfileForm ? "ปิดฟอร์ม" : "เพิ่มโปรไฟล์ใหม่"}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(vault.profiles || []).map((prof) => {
+            const isSelected = prof.id === vault.activeProfileId;
+            const presetMeta = AI_PERSONALITY_OPTIONS.find((o) => o.id === prof.aiPersonalityPreset);
+            return (
+              <div
+                key={prof.id}
+                className={`inline-flex items-center gap-1 rounded-2xl border p-1 transition-colors ${
+                  isSelected
+                    ? "bg-slate-900 border-slate-900 text-white"
+                    : "bg-slate-50 border-slate-200 text-slate-800"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={profileActionBusy || isSelected}
+                  onClick={() => void handleVaultSwitchProfile(prof.id)}
+                  className="px-2.5 py-1.5 text-left rounded-xl cursor-pointer disabled:cursor-default"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <span>{prof.label}</span>
+                    {prof.age ? (
+                      <span className={isSelected ? "text-slate-300" : "text-slate-500"}>
+                        ({prof.age})
+                      </span>
+                    ) : null}
+                  </div>
+                  <div
+                    className={`text-[10px] ${
+                      isSelected ? "text-rose-200" : "text-slate-500"
+                    }`}
+                  >
+                    AI: {prof.aiVoiceRoleLabel} ({isEn ? presetMeta?.enTitle : presetMeta?.thTitle || prof.aiPersonalityPreset}) ·{" "}
+                    {prof.sessionCount} คุย · {prof.routineCount} กิจวัตร
+                  </div>
+                </button>
+                {(vault.profiles?.length || 0) > 1 && (
+                  <div className="pr-1">
+                    {confirmDeleteProfileId === prof.id ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={profileActionBusy}
+                          onClick={() => void handleDeleteProfile(prof.id)}
+                          className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-medium cursor-pointer"
+                        >
+                          ยืนยันลบ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProfileId(null)}
+                          className={`px-2 py-1 rounded-lg text-[10px] cursor-pointer ${
+                            isSelected ? "text-slate-300 hover:text-white" : "text-slate-500 hover:text-slate-800"
+                          }`}
+                        >
+                          ยกเลิก
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteProfileId(prof.id)}
+                        title="ลบโปรไฟล์นี้"
+                        aria-label={`ลบโปรไฟล์ ${prof.label}`}
+                        className={`p-1.5 rounded-xl cursor-pointer transition-colors ${
+                          isSelected
+                            ? "text-slate-400 hover:text-red-300"
+                            : "text-slate-400 hover:text-red-600"
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {profileActionMsg && (
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-xs ${
+              profileActionMsg.type === "ok"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-red-50 border-red-200 text-red-800"
+            }`}
+          >
+            {profileActionMsg.text}
+          </div>
+        )}
+
+        {showCreateProfileForm && (
+          <form
+            onSubmit={handleCreateNewProfile}
+            className="pt-3 border-t border-slate-200 space-y-3 bg-slate-50/70 rounded-2xl p-4"
+          >
+            <p className="text-xs font-semibold text-slate-900">
+              {isEn ? "Create New Isolated Profile" : "สร้างโปรไฟล์ผู้สูงอายุใหม่ (ข้อมูลแยกอิสระจากโปรไฟล์อื่น 100%)"}
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">คำนำหน้า</label>
+                <input
+                  type="text"
+                  value={newProfileHonorific}
+                  onChange={(e) => setNewProfileHonorific(e.target.value)}
+                  placeholder="คุณตา / คุณยาย"
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">ชื่อเล่น</label>
+                <input
+                  type="text"
+                  value={newProfileNickname}
+                  onChange={(e) => setNewProfileNickname(e.target.value)}
+                  placeholder="เช่น ตาสมชาย"
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">ชื่อ-นามสกุล</label>
+                <input
+                  type="text"
+                  value={newProfileFullName}
+                  onChange={(e) => setNewProfileFullName(e.target.value)}
+                  placeholder="ระบุชื่อเต็ม"
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">อายุ</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={130}
+                  value={newProfileAge}
+                  onChange={(e) => setNewProfileAge(e.target.value)}
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">บุคลิกภาพ AI ประจำโปรไฟล์</label>
+                <select
+                  value={newProfilePreset}
+                  onChange={(e) => {
+                    const preset = e.target.value as AiPersonalityPreset;
+                    setNewProfilePreset(preset);
+                    const found = AI_PERSONALITY_OPTIONS.find((o) => o.id === preset);
+                    if (found) setNewProfileRoleLabel(found.defaultRoleTh);
+                  }}
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                >
+                  {AI_PERSONALITY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.thTitle}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">ชื่อเรียกแทนตัว AI</label>
+                <input
+                  type="text"
+                  value={newProfileRoleLabel}
+                  onChange={(e) => setNewProfileRoleLabel(e.target.value)}
+                  placeholder="เช่น น้องอุ่นใจ / พี่ใจดี"
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-1">สไตล์การพูดเพิ่มเติม (ถ้ามี)</label>
+                <input
+                  type="text"
+                  value={newProfileCustomPrompt}
+                  onChange={(e) => setNewProfileCustomPrompt(e.target.value)}
+                  placeholder="เช่น ชอบคุยเรื่องธรรมะ/กีฬา ถามสั้นๆ"
+                  className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newProfileIncludeRoutines}
+                  onChange={(e) => setNewProfileIncludeRoutines(e.target.checked)}
+                  className="rounded border-slate-300 text-rose-600"
+                />
+                <span>ใส่กิจวัตรตั้งต้น (ทานยา/ดื่มน้ำ/ทานอาหาร) ให้โปรไฟล์นี้</span>
+              </label>
+              <button
+                type="submit"
+                disabled={profileActionBusy}
+                className="h-9 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{profileActionBusy ? "กำลังสร้าง..." : "สร้างและสลับใช้โปรไฟล์นี้"}</span>
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* Smart Home Room Sub-Navigation inside Caregiver Views */}
+      <nav
+        aria-label={isEn ? "Home Studio Sections" : "ห้องย่อยผู้ดูแล"}
+        className="bg-white border border-slate-200/80 rounded-3xl p-1.5 flex items-center gap-1 overflow-x-auto no-scrollbar"
+      >
+        {CARE_ROOM_TABS.map((room) => {
+          const active = activeTab === room.id;
+          return (
+            <button
+              key={room.id}
+              type="button"
+              onClick={() => onSelectTab?.(room.id)}
+              className={`min-h-[42px] px-3.5 py-2 rounded-2xl text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                active
+                  ? "bg-slate-900 text-white"
+                  : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
+              }`}
+            >
+              {isEn ? room.en : room.th}
+            </button>
+          );
+        })}
+      </nav>
+
+      {renderCareTabContent()}
     </div>
   );
 }
